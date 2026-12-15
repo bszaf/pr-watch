@@ -50,7 +50,7 @@ final class PlanStore {
 
     func reload() {
         if settings.demoMode {
-            if plans != [DemoData.plan] { plans = [DemoData.plan]; stamps = [:] }
+            if plans != DemoData.plans { plans = DemoData.plans; stamps = [:] }
             errors = [:]
             return
         }

@@ -9,6 +9,8 @@ struct PRWatchApp: App {
     @State private var agents: AgentStore
     @State private var plans: PlanStore
     @State private var hookContext: HookContextExporter
+    @State private var linear: LinearStore
+    @State private var syncWatch: SyncWatch
 
     init() {
         let settings = AppSettings()
@@ -17,7 +19,12 @@ struct PRWatchApp: App {
         let agents = AgentStore(settings: settings)
         let plans = PlanStore(settings: settings, prs: store)
         let hookContext = HookContextExporter(prs: store, plans: plans, projects: projects, agents: agents)
-        store.onRefresh = { plans.afterRefresh(); hookContext.export() }
+        let linear = LinearStore(settings: settings)
+        let syncWatch = SyncWatch(prs: store, plans: plans, projects: projects, agents: agents, linear: linear)
+        store.onRefresh = { plans.afterRefresh(); hookContext.export(); syncWatch.check() }
+        linear.onRefresh = { syncWatch.check() }
+        linear.referenced = { WorkBoard.referencedTickets(store, plans, projects, agents, linear) }
+        linear.projects = { plans.plans.compactMap(\.file.linearProject) }
         agents.onPRCreated = { Task { await store.refresh() } }
         HookInstaller.refreshHelper()
         _store = State(initialValue: store)
@@ -25,6 +32,8 @@ struct PRWatchApp: App {
         _agents = State(initialValue: agents)
         _plans = State(initialValue: plans)
         _hookContext = State(initialValue: hookContext)
+        _linear = State(initialValue: linear)
+        _syncWatch = State(initialValue: syncWatch)
     }
 
     var body: some Scene {
@@ -34,12 +43,14 @@ struct PRWatchApp: App {
                 .environment(projects)
                 .environment(agents)
                 .environment(plans)
+                .environment(linear)
                 .frame(minWidth: 820, idealWidth: 920, minHeight: 520, idealHeight: 680)
                 .task { store.start() }
                 .task { await projects.scan(); projects.start() }
                 .task { agents.start() }
                 .task { plans.start() }
                 .task { hookContext.start() }
+                .task { linear.start() }
         }
         .windowResizability(.contentMinSize)
         .commands { GoCommands(plans: plans) }
@@ -50,6 +61,7 @@ struct PRWatchApp: App {
                 .environment(agents)
                 .environment(plans)
                 .environment(projects)
+                .environment(linear)
         } label: {
             Label(menuBarCount, systemImage: agents.sessions.contains { $0.state == .waiting }
                   ? "hand.raised.fill" : "checklist")
@@ -62,11 +74,12 @@ struct PRWatchApp: App {
                 .environment(projects)
                 .environment(agents)
                 .environment(plans)
+                .environment(linear)
         }
     }
 
     private var menuBarCount: String {
-        let n = WorkBoard.items(store, plans, projects, agents).filter { $0.tier == .now }.count
+        let n = WorkBoard.items(store, plans, projects, agents, linear).filter { $0.tier == .now }.count
         return n == 0 ? "" : "\(n)"
     }
 }

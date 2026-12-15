@@ -50,6 +50,7 @@ struct PlanFile: Codable, Equatable, Sendable {
     var repo: String?                 // default repo of rows without their own
     var boardUrl: String?
     var linearWorkspace: String?
+    var linearProject: String?        // Linear project id or name; its open issues are fetched
     var branchPattern: String?        // regex on head branches of PRs that belong to the plan
     var requiredApprovals: Int?
     var updatedAt: String?
@@ -246,15 +247,31 @@ func newPlanRows(_ plan: ProjectPlan, mine: [PullRequest]) -> [PlanRow] {
         let ticket = branchTickets.first { tickets.contains($0) }
         let byPattern = pattern.map { $0.firstMatch(in: branch, range: NSRange(branch.startIndex..., in: branch)) != nil } ?? false
         guard ticket != nil || byPattern else { continue }
-        let lane = ticket.flatMap { t in rows.first { $0.ticket?.uppercased() == t }?.lane } ?? "new"
-        let order = (rows + out).filter { $0.lane == lane }.compactMap(\.order).max().map { $0 + 1 } ?? 0
-        out.append(PlanRow(
-            id: "pr-\(pr.number)", label: "#\(pr.number)", title: pr.title, lane: lane, order: order,
-            deps: [], pr: pr.number, repo: pr.repo == plan.file.repo ? nil : pr.repo,
-            ticket: ticket ?? branchTickets.first, status: (pr.isDraft ? PlanStatus.draft : .review).rawValue,
-            note: "added by PR Watch from \(branch); set its lane and deps"))
+        out.append(planRow(for: pr, ticket: ticket ?? branchTickets.first, in: plan, after: out))
     }
     return out
+}
+
+/// A row for `pr` in `plan`: in the lane of a row with `ticket`, else in a "new" lane, after that
+/// lane's last row (`added` counts rows not yet in the file).
+func planRow(for pr: PullRequest, ticket: String?, in plan: ProjectPlan, after added: [PlanRow] = []) -> PlanRow {
+    let rows = plan.file.prs
+    let lane = ticket.flatMap { t in rows.first { $0.ticket?.uppercased() == t }?.lane } ?? "new"
+    let order = (rows + added).filter { $0.lane == lane }.compactMap(\.order).max().map { $0 + 1 } ?? 0
+    return PlanRow(
+        id: "pr-\(pr.number)", label: "#\(pr.number)", title: pr.title, lane: lane, order: order,
+        deps: [], pr: pr.number, repo: pr.repo == plan.file.repo ? nil : pr.repo,
+        ticket: ticket, status: (pr.isDraft ? PlanStatus.draft : .review).rawValue,
+        note: "added by PR Watch from \(pr.headBranch ?? pr.ref); set its lane and deps")
+}
+
+/// A row for a Linear ticket that has no PR yet, in the "new" lane.
+func planRow(for issue: LinearIssue, in plan: ProjectPlan) -> PlanRow {
+    let order = plan.file.prs.filter { $0.lane == "new" }.compactMap(\.order).max().map { $0 + 1 } ?? 0
+    return PlanRow(
+        id: issue.identifier.lowercased(), title: issue.title, lane: "new", order: order, deps: [],
+        ticket: issue.identifier, status: PlanStatus.todo.rawValue,
+        note: "added by PR Watch from Linear; set its lane and deps")
 }
 
 /// `bszaf/rvr-28056-photo-id` → ["RVR-28056"].
@@ -274,6 +291,24 @@ func appendRows(_ rows: [PlanRow], toPlanAt path: String) throws {
         prs.append(try JSONSerialization.jsonObject(with: JSONEncoder().encode(row)))
     }
     json["prs"] = prs
+    try writePlan(json, to: url)
+}
+
+/// Sets `fields` on row `id` of the plan file, leaving every other field and row as written;
+/// false when no row has that id.
+@discardableResult
+func updateRow(_ id: String, inPlanAt path: String, set fields: [String: Any]) throws -> Bool {
+    let url = URL(fileURLWithPath: path)
+    guard var json = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+          var prs = json["prs"] as? [[String: Any]],
+          let i = prs.firstIndex(where: { $0["id"] as? String == id }) else { return false }
+    prs[i].merge(fields) { _, new in new }
+    json["prs"] = prs
+    try writePlan(json, to: url)
+    return true
+}
+
+private func writePlan(_ json: [String: Any], to url: URL) throws {
     let data = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
     try data.write(to: url, options: .atomic)
 }

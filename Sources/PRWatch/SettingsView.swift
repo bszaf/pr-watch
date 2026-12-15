@@ -27,6 +27,7 @@ struct SettingsView: View {
 private struct GeneralSettings: View {
     @Environment(PRStore.self) private var store
     @Environment(ProjectStore.self) private var projects
+    @Environment(LinearStore.self) private var linear
     @State private var launchMsg = ""
 
     var body: some View {
@@ -60,9 +61,10 @@ private struct GeneralSettings: View {
             Section("Developer") {
                 Toggle("Demo mode", isOn: $settings.demoMode)
                     .onChange(of: settings.demoMode) {
-                        // Reload both stores: demo → synthetic data; off → resume fetching.
+                        // Reload the stores: demo → synthetic data; off → resume fetching.
                         Task { await store.refresh() }
                         Task { await projects.scan() }
+                        Task { await linear.refresh() }
                     }
                 Text("Fills every view with synthetic sample data rendered through the real views — a visual reference for reviewers. No network calls or notifications while on.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -104,6 +106,7 @@ private struct SourcesSettings: View {
                     .textFieldStyle(.roundedBorder)
                 tokenButtons(provider: .gitlab, input: $glPAT, blankHint: "glab / no CLI")
             }
+            LinearSettings()
             Section("Watch scope") {
                 Toggle("PRs I authored", isOn: $settings.watchAuthored)
                     .onChange(of: settings.watchAuthored) { Task { await store.refresh() } }
@@ -232,6 +235,62 @@ private struct SourcesSettings: View {
     }
 }
 
+// MARK: - Linear
+
+/// The personal API key, kept only in the Keychain.
+struct LinearSettings: View {
+    @Environment(PRStore.self) private var store
+    @Environment(LinearStore.self) private var linear
+    @State private var key = ""
+    @State private var testResult: String?
+    @State private var testing = false
+
+    var body: some View {
+        Section("Linear") {
+            Text(linear.hasKey
+                 ? "Using: Keychain key" + (linear.data.viewerName.map { " — \($0)" } ?? "")
+                 : "No key — tickets come from names in plans, PR titles and branches only.")
+                .font(.caption).foregroundStyle(.secondary)
+            if linear.hasKey { LinearSyncLine() }
+            SecureField("Personal API key", text: $key)
+                .textFieldStyle(.roundedBorder)
+                .disabled(store.settings.demoMode)
+            HStack {
+                Button("Save key") {
+                    testResult = linear.save(key: key.trimmingCharacters(in: .whitespaces)) ? nil : "Couldn't save the key to the Keychain."
+                    key = ""
+                }
+                .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button(testing ? "Testing…" : "Test", action: test)
+                    .disabled(testing || (key.isEmpty && !linear.hasKey) || store.settings.demoMode)
+                Button("Remove") {
+                    linear.removeKey()
+                    testResult = nil
+                }
+                .disabled(!linear.hasKey || store.settings.demoMode)
+            }
+            if let testResult {
+                Text(testResult).font(.caption).foregroundStyle(.secondary)
+            }
+            Text("Create a personal API key in Linear's settings. It stays in the macOS Keychain. Tickets are read every 3 minutes; Linear changes only when you click a Move action.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func test() {
+        let typed = key.trimmingCharacters(in: .whitespaces)
+        testing = true
+        Task {
+            do {
+                testResult = "Signed in to Linear as \(try await linear.test(key: typed.isEmpty ? nil : typed))."
+            } catch {
+                testResult = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+            testing = false
+        }
+    }
+}
+
 // MARK: - Projects (local projects feature)
 
 private struct ProjectsSettings: View {
@@ -337,6 +396,17 @@ private struct AgentSettings: View {
                 Text("Starts a new agent for \u{201C}Send to agent\u{201D} when no session is running; {prompt} is replaced with the task. A custom terminal command needs a {command} placeholder to run it.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("Start from ticket") {
+                TextField("Worktree command", text: $settings.ticketStartCommand)
+                    .textFieldStyle(.roundedBorder).font(.caption.monospaced())
+                HStack {
+                    Text("Runs in a checkout of the repo, then the agent command with the ticket as its task. {repo} (the checkout's path), {branch} (Linear's branch name), {ticket}, {title} and {url} are shell-quoted.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Reset") { settings.ticketStartCommand = AppSettings.defaultTicketStart }
+                        .disabled(settings.ticketStartCommand == AppSettings.defaultTicketStart)
+                }
+            }
             Section("Claude Code hooks") {
                 Toggle("Install PR Watch hooks", isOn: Binding(get: { hooksInstalled }, set: setHooks))
                     .disabled(HookInstaller.bundledHelper == nil && !hooksInstalled)
@@ -381,6 +451,8 @@ private struct NotificationSettings: View {
                 Toggle("A PR of mine is merged or closed", isOn: $settings.notifyMerged)
                 Toggle("An AI agent finishes or may need me", isOn: $settings.notifyAgents)
                 Toggle("A planned PR gets unblocked or ready to merge", isOn: $settings.notifyPlan)
+                Toggle("A Linear ticket is assigned to me", isOn: $settings.notifyTicketAssigned)
+                Toggle("One of my items gets out of sync", isOn: $settings.notifyOutOfSync)
             }
             Section("Test") {
                 Button("Send test notification") {
@@ -406,7 +478,7 @@ private struct ChecksSettings: View {
         let rules = store.settings.ignoredChecks
         Form {
             Section {
-                Text("A failing ignored check doesn't turn a PR's CI red, mark it as needing an agent, or send CI notifications. It still blocks merging if the repo requires it. Ignore a check from an expanded PR (\(Image(systemName: "eye.slash"))) or add it here. GitHub only.")
+                Text("A failing ignored check doesn't turn a PR's CI red, mark it as needing an agent, or send CI notifications. It still blocks merging if the repo requires it. Ignore a check from the inspector's failing checks (\(Image(systemName: "eye.slash"))) or add it here. GitHub only.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if rules.isEmpty {

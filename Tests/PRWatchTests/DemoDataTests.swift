@@ -111,6 +111,25 @@ import Foundation
         #expect(work.contains { $0.desk == .solo && $0.pr == nil && $0.worktree != nil })
         #expect(work.contains { $0.desk == .review && $0.pr?.isReview == true })
         #expect(work.contains { $0.desk == .review && $0.pr?.isReview == false })
+
+        // Every Out of sync case, and every link strip mark.
+        let plans = DemoData.plans.map { p in
+            (plan: p, items: resolvePlan(p) { row in p.ref(of: row).flatMap { live[$0.lowercased()] } })
+        }
+        let all = workItems(prs: prs, plans: plans, worktrees: projects, sessions: agents, now: Date(), linear: DemoData.linear)
+        let issues = syncIssues(items: all, plans: DemoData.plans, linear: DemoData.linear)
+        #expect(Set(issues.map(\.kind)) == Set(SyncKind.allCases))
+        #expect(SyncKind.allCases.allSatisfy { kind in issues.contains { $0.kind == kind && !$0.steps.isEmpty } })
+        // Linear: ticket-only items in Solo (started, and to start) and in a project, a merged row
+        // kept by its open ticket, and a review listed under a project through its ticket's project.
+        #expect(all.contains { $0.desk == .solo && $0.issue != nil && $0.pr == nil && $0.tier == .now })
+        #expect(all.contains { $0.desk == .solo && $0.issue != nil && $0.pr == nil && $0.tier == .ready })
+        #expect(all.contains { $0.desk == .project && $0.issue != nil && $0.pr == nil && $0.planItem == nil })
+        #expect(all.contains { $0.merged != nil && $0.planItem?.readiness == nil })
+        #expect(all.contains { $0.desk == .project && $0.planItem == nil && $0.pr?.isReview == true })
+        let disagree = disagreements(issues)
+        let marks = Set(all.flatMap { linkMarks($0, disagree: disagree[$0.id] ?? []) })
+        #expect(marks == [.present, .missing, .disagree])
     }
 
     /// Demo mode populates the stores locally (no network) and the demo worktree

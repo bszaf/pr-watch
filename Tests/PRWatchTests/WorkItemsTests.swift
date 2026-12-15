@@ -177,3 +177,99 @@ private func items(prs: [PullRequest] = [], rows: [PlanRow] = [], merged: Set<In
         #expect(groups[0].items.map(\.id) == ["p2", "p1"])
     }
 }
+
+private func wplan(_ id: String, repo: String = "o/app", _ rows: [PlanRow]) -> ProjectPlan {
+    ProjectPlan(id: id, file: PlanFile(title: id, repo: repo, prs: rows))
+}
+
+/// Work items and their issues over several plans, plan PRs open when in `prs`.
+private func issues(prs: [PullRequest], plans: [ProjectPlan], trees: [LocalProject] = []) -> ([WorkItem], [SyncIssue]) {
+    let resolved = plans.map { plan in
+        (plan: plan, items: resolvePlan(plan) { row in row.pr.flatMap { n in prs.first { $0.number == n } }.map(PlanLive.open) })
+    }
+    let items = workItems(prs: prs, plans: resolved, worktrees: trees, sessions: [], now: Date())
+    return (items, syncIssues(items: items, plans: plans))
+}
+
+@Suite struct OutOfSyncTests {
+    @Test func prWithoutTicketOnlyInReposThatUseThem() {
+        let plan = wplan("A", [wrow("x", ticket: "RVR-1")])
+        let (_, found) = issues(prs: [
+            wpr(1), wpr(2, relations: [.reviewDirect]), wpr(3, repo: "o/other"),
+            wpr(4, repo: "o/x", branch: "me/rvr-5-y"), wpr(5, repo: "o/x"),
+        ], plans: [plan])
+        #expect(found.filter { $0.kind == .noTicket }.map(\.subject) == ["github:o/app#1", "github:o/x#5"])
+        #expect(found.first?.steps.map(\.action) == [.addToPlan(plan: "A", pr: "github:o/app#1", ticket: nil)])
+        #expect(found.first?.disagree == [.ticket])
+    }
+
+    @Test func rowWithoutTicketOrPROncePastToDo() {
+        let plan = wplan("A", [wrow("a", status: .draft), wrow("b"), wrow("c", ticket: "RVR-1", status: .draft)])
+        let (_, found) = issues(prs: [], plans: [plan])
+        #expect(found.map(\.id) == ["rowWithoutTicket|A#a"])
+        #expect(found[0].steps.map(\.action) == [.askTicket(plan: "A", row: "a")])
+    }
+
+    @Test func rowTicketDiffersFromThePRsOrBelongsToAnotherPlan() {
+        let a = wplan("A", [wrow("x", pr: 5, ticket: "RVR-1"), wrow("y", pr: 6), wrow("w", pr: 7, ticket: "RVR-7")])
+        let b = wplan("B", [wrow("z", ticket: "ONB-2")])
+        let (items, found) = issues(prs: [wpr(5, title: "feat(RVR-9): x"), wpr(6, branch: "me/onb-2-y"),
+                                          wpr(7, title: "feat(rvr-7): w")], plans: [a, b])
+        #expect(found.map(\.kind) == [.ticketMismatch, .otherPlan])
+        #expect(found[0].steps.map(\.action) == [
+            .setTicket(plan: "A", row: "x", ticket: "RVR-9"),
+            .copyRename("gh pr edit 5 -R o/app --title 'feat(RVR-1): x'"),
+        ])
+        #expect(found[1].steps.map(\.action) == [.setTicket(plan: "A", row: "y", ticket: "ONB-2")])
+        let x = items.first { $0.id == "A#x" }!
+        #expect(linkMarks(x, disagree: disagreements(found)[x.id] ?? []) == [.disagree, .disagree, .present, .missing, .missing])
+    }
+
+    @Test func twoPRsForOneTicketCountTheRowsOwnPR() {
+        let plan = wplan("A", [wrow("x", pr: 5, ticket: "RVR-3")])
+        let (_, found) = issues(prs: [wpr(5), wpr(6, branch: "me/rvr-3-more")], plans: [plan])
+        #expect(found.map(\.id) == ["duplicateTicket|RVR-3"])
+        #expect(found[0].items == ["A#x", "github:o/app#6"])
+        #expect(found[0].steps.map(\.action) == [
+            .linkPR(plan: "A", row: "x", pr: 6), .addToPlan(plan: "A", pr: "github:o/app#6", ticket: "RVR-3"),
+        ])
+    }
+
+    @Test func branchWithoutPROutsideThePlan() {
+        let plan = wplan("A", [wrow("x", ticket: "RVR-3")])
+        let (_, found) = issues(prs: [], plans: [plan],
+                                trees: [wtree("/w/a", branch: "me/new"), wtree("/w/b", branch: "me/rvr-3-start"),
+                                        wtree("/w/c", branch: "me/rvr-9-other")])
+        #expect(found.map(\.id) == ["branchWithoutPR|/w/a"])
+        #expect(found[0].steps.map(\.action) == [.openPR(repo: "o/app", branch: "me/new", base: "main")])
+    }
+
+    @Test func ignoringIsPerCaseAndSubject() {
+        let issue = { (kind: SyncKind) in SyncIssue(kind: kind, subject: "s", items: [], disagree: [], detail: "", steps: []) }
+        let split = partitionIgnored([issue(.noTicket), issue(.duplicateTicket)], ignored: ["noTicket|s"])
+        #expect(split.shown.map(\.kind) == [.duplicateTicket])
+        #expect(split.ignored.map(\.kind) == [.noTicket])
+    }
+
+    @Test func newPRURLPerProvider() {
+        #expect(newPRURL(repo: "o/app", branch: "me/x", base: "main", gitlabHost: nil)?.absoluteString
+                == "https://github.com/o/app/compare/main...me/x?expand=1")
+        #expect(newPRURL(repo: "g/p", branch: "me/x", base: "dev", gitlabHost: "https://gl.example/")?.absoluteString
+                == "https://gl.example/g/p/-/merge_requests/new?merge_request%5Bsource_branch%5D=me/x&merge_request%5Btarget_branch%5D=dev")
+    }
+}
+
+@Suite struct PlanRowWriterTests {
+    @Test func setsFieldsOnOneRowAndKeepsTheRest() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("plan-\(UUID()).plan.json")
+        try Data(#"{"custom":1,"prs":[{"id":"x","extra":true},{"id":"y","ticket":"OLD-1"}]}"#.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(try updateRow("y", inPlanAt: url.path, set: ["ticket": "RVR-2", "pr": 7]))
+        #expect(try !updateRow("nope", inPlanAt: url.path, set: ["pr": 1]))
+        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+        #expect(json["custom"] as? Int == 1)
+        let prs = json["prs"] as! [[String: Any]]
+        #expect(prs[0].count == 2 && prs[0]["extra"] as? Bool == true)
+        #expect(prs[1]["id"] as? String == "y" && prs[1]["ticket"] as? String == "RVR-2" && prs[1]["pr"] as? Int == 7)
+    }
+}

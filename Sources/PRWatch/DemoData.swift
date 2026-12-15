@@ -103,7 +103,7 @@ enum DemoData {
         }
         return ProjectPlan(id: "demo/notifications.plan.json", file: PlanFile(
             version: 1, title: "Notifications revamp", summary: "Demo plan · launch in lanes Core–UI",
-            repo: app, boardUrl: "https://claude.ai", linearWorkspace: "acme", branchPattern: nil,
+            repo: app, boardUrl: "https://claude.ai", linearWorkspace: "acme", linearProject: "Notifications revamp", branchPattern: nil,
             requiredApprovals: 2, updatedAt: nil,
             lanes: [PlanLane(id: "core", name: "Core"), PlanLane(id: "ui", name: "UI"),
                     PlanLane(id: "infra", name: "Infra"), PlanLane(id: "post", name: "Post-launch")],
@@ -126,6 +126,8 @@ enum DemoData {
                     note: "copy waits on Design"),
                 // No PR in the plan; bob's PR carries its ticket, so his review request lists here.
                 row("u4", "8", "Digest preview", lane: "ui", order: 4, ticket: "ACME-110", status: .todo),
+                // Started without a ticket → Out of sync.
+                row("u5", "9", "Unsubscribe link", lane: "ui", order: 5, status: .draft, note: "spiked locally"),
                 row("i1", "Cache", "Cache tier for digests", lane: "infra", order: 1, pr: 77, repo: "acme/infra",
                     ticket: "ACME-108", status: .review),
                 row("p1", "Digest", "Daily digest email", lane: "post", order: 1, deps: ["c1"], ticket: "ACME-109",
@@ -133,10 +135,27 @@ enum DemoData {
             ]))
     }
 
+    /// A second project, so a PR can carry a ticket of another plan than its row's.
+    static var onboardingPlan: ProjectPlan {
+        ProjectPlan(id: "demo/onboarding.plan.json", file: PlanFile(
+            version: 1, title: "Onboarding", summary: "Demo plan · first-run flow", repo: app, boardUrl: nil,
+            linearWorkspace: "acme", branchPattern: nil, requiredApprovals: 1, updatedAt: nil,
+            lanes: [PlanLane(id: "flow", name: "Flow")], blocked: nil, defaults: nil,
+            prs: [
+                PlanRow(id: "o1", label: "1", title: "Welcome screen", lane: "flow", order: 1, ticket: "ONB-201",
+                        status: PlanStatus.todo.rawValue),
+                PlanRow(id: "o2", label: "2", title: "Invite teammates", lane: "flow", order: 2, deps: ["o1"],
+                        ticket: "ONB-202", status: PlanStatus.todo.rawValue),
+            ]))
+    }
+
+    static var plans: [ProjectPlan] { [plan, onboardingPlan] }
+
     /// Plan PRs outside the watched set: a draft of mine and someone else's infra PR.
     static var plannedPRs: [PullRequest] {
         [
-            pr(.github, app, 1490, "Grouping settings UI", head: "octocat/acme-105-grouping-ui", base: "main",
+            // Its branch names ONB-201 of the onboarding plan, not row 5's ACME-105 → Out of sync.
+            pr(.github, app, 1490, "Grouping settings UI", head: "octocat/onb-201-grouping-ui", base: "main",
                draft: true, ci: .success, decision: .reviewRequired, relations: [.planned],
                additions: 180, deletions: 12, labels: [], comments: 0, updated: minsAgo(30)),
             pr(.github, "acme/infra", 77, "Cache tier for digests", author: "frank", head: "frank/cache",
@@ -146,6 +165,57 @@ enum DemoData {
     }
 
     static var planFinal: [String: String] { ["acme/app#1472": "MERGED", "acme/app#1470": "CLOSED"] }
+
+    // MARK: - Linear (a key present; every ticket state the join and Out of sync read)
+
+    static var linear: LinearData {
+        let me = LinearIssue.Ref(id: "user-octocat", name: "Octo Cat")
+        let project = LinearIssue.Ref(id: "project-notifications", name: "Notifications revamp")
+        func issue(_ id: String, _ title: String, _ state: String, project: LinearIssue.Ref? = project,
+                   assignee: LinearIssue.Ref? = me) -> LinearIssue {
+            let team = String(id.prefix { $0 != "-" })
+            let type = states(team).first { $0.name == state }!.type
+            return LinearIssue(id: "issue-\(id.lowercased())", identifier: id, title: title,
+                               url: "https://linear.app/acme/issue/\(id)",
+                               branchName: "octocat/\(id.lowercased())-\(title.lowercased().split { !$0.isLetter }.joined(separator: "-"))",
+                               state: .init(name: state, type: type), team: .init(key: team), project: project, assignee: assignee)
+        }
+        let issues = [
+            // Merged row 1, ticket still in progress → Move to Done.
+            issue("ACME-101", "Notification model", "In Progress"),
+            // Row 2 still open in the plan, ticket canceled.
+            issue("ACME-102", "Spike: polling via webhooks", "Canceled"),
+            // Row 3's PR is ready for review, its ticket isn't In Review yet.
+            issue("ACME-103", "Adaptive polling cadence", "In Progress"),
+            issue("ACME-104", "Token refresh", "In Review"),
+            issue("ACME-105", "Grouping settings UI", "In Progress"),
+            issue("ACME-106", "Notification grouping", "In Progress"),
+            issue("ACME-107", "Grouping onboarding", "Todo"),
+            // frank's open PR, its ticket canceled.
+            issue("ACME-108", "Cache tier for digests", "Canceled", assignee: .init(id: "user-frank", name: "frank")),
+            issue("ACME-109", "Daily digest email", "Backlog", assignee: nil),
+            issue("ACME-110", "Digest preview", "In Review", assignee: .init(id: "user-bob", name: "bob")),
+            // Solo tickets: started with no branch, and one to start.
+            issue("ACME-120", "On-call: webhook retries dropping", "In Progress", project: nil),
+            issue("ACME-121", "Flaky deploy alert", "Todo", project: nil),
+            // In the plan's Linear project, not in the plan.
+            issue("ACME-122", "Upload size limit copy", "Todo", assignee: nil),
+            // erin's PR for it asks me for a review: listed under the project.
+            issue("ACME-123", "Digest throttling", "In Review", assignee: .init(id: "user-erin", name: "erin")),
+            issue("ONB-201", "Welcome screen", "Todo"),
+            issue("ONB-202", "Invite teammates", "Todo"),
+        ]
+        return LinearData(viewerId: me.id, viewerName: me.name,
+                          issues: Dictionary(issues.map { ($0.identifier, $0) }, uniquingKeysWith: { a, _ in a }),
+                          states: ["ACME": states("ACME"), "ONB": states("ONB")])
+    }
+
+    private static func states(_ team: String) -> [LinearState] {
+        [("Triage", "triage"), ("Backlog", "backlog"), ("Todo", "unstarted"), ("In Progress", "started"),
+         ("In Review", "started"), ("Done", "completed"), ("Canceled", "canceled"), ("Duplicate", "duplicate")]
+            .enumerated().map { LinearState(id: "\(team.lowercased())-\($0.offset)", name: $0.element.0, type: $0.element.1,
+                                            position: Double($0.offset)) }
+    }
 
     // MARK: - Curated PR set (spans every desk and status combination)
 
@@ -176,8 +246,9 @@ enum DemoData {
                    CICheck(name: "build", state: .success),
                ], checksComplete: false),
 
-            // CI still pending + review required + pending reviewers; a Draft PR.
-            pr(.github, app, 1483, "WIP: notification grouping",
+            // CI still pending + review required + pending reviewers; a Draft PR. Its title's
+            // ticket differs from row 6's → Out of sync, with a rename command.
+            pr(.github, app, 1483, "WIP: notification grouping (ACME-116)",
                head: "octocat/notif-grouping", base: "main", draft: true,
                ci: .pending, decision: .reviewRequired,
                pendingReviewers: ["dave", "review-team"],
@@ -205,6 +276,13 @@ enum DemoData {
                relations: [.authored],
                additions: 34, deletions: 5, labels: [], comments: 0, updated: minsAgo(50)),
 
+            // No ticket in a repo whose PRs use them → Out of sync, with Add to plan.
+            pr(.github, app, 1497, "Tidy notification copy",
+               head: "octocat/notif-copy", base: "main",
+               ci: .success, decision: .reviewRequired, pendingReviewers: ["alice"],
+               relations: [.authored],
+               additions: 22, deletions: 19, labels: [], comments: 0, updated: hoursAgo(4)),
+
             // CI expected (queued, not yet started) → yellow clock.
             pr(.gitlab, "acme/infra", 58, "Add Terraform module for cache tier",
                head: "octocat/cache-tier", base: "main",
@@ -229,6 +307,13 @@ enum DemoData {
                ci: .success, decision: .reviewRequired, pendingReviewers: [viewer],
                relations: [.reviewDirect],
                additions: 140, deletions: 8, labels: [], comments: 1, updated: minsAgo(15)),
+
+            // Its ticket is in the plan's Linear project, not in the plan → listed under the project.
+            pr(.github, app, 1499, "feat(ACME-123): digest throttling",
+               author: "erin", head: "erin/acme-123-digest-throttling", base: "main",
+               ci: .success, decision: .reviewRequired, pendingReviewers: [viewer],
+               relations: [.reviewDirect],
+               additions: 64, deletions: 3, labels: [], comments: 0, updated: minsAgo(20)),
 
             // Review requested via a team I'm on ("review: team"); CI running.
             pr(.gitlab, "acme/infra", 61, "Rotate staging credentials",

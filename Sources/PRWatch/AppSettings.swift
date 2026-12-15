@@ -30,8 +30,13 @@ final class AppSettings {
     var notifyAgents: Bool { didSet { d.set(notifyAgents, forKey: "notifyAgents") } }
     var notifyMerged: Bool { didSet { d.set(notifyMerged, forKey: "notifyMerged") } }
     var notifyPlan: Bool { didSet { d.set(notifyPlan, forKey: "notifyPlan") } }
+    var notifyTicketAssigned: Bool { didSet { d.set(notifyTicketAssigned, forKey: "notifyTicketAssigned") } }
+    var notifyOutOfSync: Bool { didSet { d.set(notifyOutOfSync, forKey: "notifyOutOfSync") } }
     /// Command that starts an agent in a worktree; `{prompt}` is replaced, shell-quoted.
     var agentCommand: String { didSet { d.set(agentCommand, forKey: "agentCommand") } }
+    /// Run in a checkout of the repo before the agent command when starting from a ticket.
+    var ticketStartCommand: String { didSet { d.set(ticketStartCommand, forKey: "ticketStartCommand") } }
+    static let defaultTicketStart = "git fetch origin && git worktree add -b {branch} {repo}-{ticket} origin/HEAD && cd {repo}-{ticket}"
 
     // Providers
     var watchGitHub: Bool { didSet { d.set(watchGitHub, forKey: "watchGitHub") } }
@@ -49,6 +54,8 @@ final class AppSettings {
     var ignoredChecks: [String: [String]] { didSet { d.set(ignoredChecks, forKey: "ignoredChecks") } }
     /// Explicitly-watched PRs, each "owner/repo#number".
     var customPRs: [String] { didSet { d.set(customPRs, forKey: "customPRs") } }
+    /// Out of sync issues dismissed by `SyncIssue.id`.
+    var ignoredSync: [String] { didSet { d.set(ignoredSync, forKey: "ignoredSync") } }
 
     /// Folder holding `*.plan.json` project plans (one sidebar entry each).
     var planFolder: String { didSet { d.set(planFolder, forKey: "planFolder") } }
@@ -89,6 +96,9 @@ final class AppSettings {
             "notifyAgents": true,
             "notifyMerged": true,
             "notifyPlan": true,
+            "notifyTicketAssigned": true,
+            "notifyOutOfSync": true,
+            "ticketStartCommand": Self.defaultTicketStart,
             "planFolder": "~/.claude/pr-maps",
             "planAutoAdd": true,
             "agentContext": true,
@@ -112,6 +122,9 @@ final class AppSettings {
         notifyAgents = d.bool(forKey: "notifyAgents")
         notifyMerged = d.bool(forKey: "notifyMerged")
         notifyPlan = d.bool(forKey: "notifyPlan")
+        notifyTicketAssigned = d.bool(forKey: "notifyTicketAssigned")
+        notifyOutOfSync = d.bool(forKey: "notifyOutOfSync")
+        ticketStartCommand = d.string(forKey: "ticketStartCommand") ?? Self.defaultTicketStart
         planFolder = d.string(forKey: "planFolder") ?? "~/.claude/pr-maps"
         planAutoAdd = d.bool(forKey: "planAutoAdd")
         agentContext = d.bool(forKey: "agentContext")
@@ -123,6 +136,7 @@ final class AppSettings {
         let legacyRepoFilter = d.string(forKey: "repoFilter") ?? ""
         repoFilters = d.stringArray(forKey: "repoFilters") ?? (legacyRepoFilter.isEmpty ? [] : [legacyRepoFilter])
         customPRs = d.stringArray(forKey: "customPRs") ?? []
+        ignoredSync = d.stringArray(forKey: "ignoredSync") ?? []
         ignoredChecks = d.dictionary(forKey: "ignoredChecks") as? [String: [String]] ?? [:]
         scanRoots = d.stringArray(forKey: "scanRoots") ?? ["~/projects"]
         terminalApp = d.string(forKey: "terminalApp") ?? "iterm"

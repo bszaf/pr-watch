@@ -4,11 +4,10 @@ import SwiftUI
 /// all its rows.
 struct PlansView: View {
     let plan: ProjectPlan
-    var extra: [PullRequest] = []   // PRs carrying a ticket of the plan without being one of its rows
+    var extra: [WorkItem] = []   // PRs and Linear tickets of the plan without being one of its rows
     @Environment(PlanStore.self) private var plans
     @AppStorage("planMode") private var mode = Mode.next
     @State private var filter: Filter?
-    @State private var selected: String?
 
     enum Mode: String, CaseIterable, Identifiable {
         case next = "Next up", map = "Map", rows = "All rows"
@@ -25,7 +24,7 @@ struct PlansView: View {
             Divider()
             switch mode {
             case .next: PlanListView(plan: plan, items: items, filter: filter, extra: extra)
-            case .map: PlanMapView(plan: plan, items: items, filter: filter, selected: $selected)
+            case .map: PlanMapView(plan: plan, items: items, filter: filter)
             case .rows: PlanRowsView(plan: plan, items: items, filter: filter)
             }
         }
@@ -47,7 +46,7 @@ struct PlansView: View {
                 .help("Reveal the plan file in Finder")
             }
         }
-        .onChange(of: plan.id) { selected = nil; filter = nil }
+        .onChange(of: plan.id) { filter = nil }
     }
 
     private func chips(_ items: [PlanItem]) -> some View {
@@ -153,8 +152,8 @@ struct PlanListView: View {
     let plan: ProjectPlan
     let items: [PlanItem]
     let filter: PlansView.Filter?
-    var extra: [PullRequest] = []
-    @State private var expanded: Set<String> = []
+    var extra: [WorkItem] = []
+    @Environment(\.workIndex) private var index
     @State private var showMerged = false
 
     var body: some View {
@@ -168,9 +167,9 @@ struct PlanListView: View {
                 if !extra.isEmpty {
                     sectionTitle("Not in the plan", "questionmark.circle", .orange, extra.count)
                         .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 2)
-                        .help("PRs carrying a ticket of this plan that no row points at")
-                    ForEach(extra) { pr in
-                        PRRow(pr: pr).padding(.horizontal, 12)
+                        .help("PRs carrying a ticket of this plan, and tickets of its Linear project, that no row points at")
+                    ForEach(extra) { item in
+                        WorkRow(item: item).padding(.horizontal, 6)
                         Divider().padding(.leading, 12)
                     }
                 }
@@ -202,12 +201,7 @@ struct PlanListView: View {
 
     private func rows(_ list: [PlanItem]) -> some View {
         ForEach(list.sorted(by: rank)) { item in
-            PlanItemRow(plan: plan, item: item, items: items, expanded: expanded.contains(item.id)) {
-                withAnimation(.snappy(duration: 0.2)) {
-                    if expanded.contains(item.id) { expanded.remove(item.id) } else { expanded.insert(item.id) }
-                }
-            }
-            .padding(.horizontal, 12)
+            WorkRow(item: index.item(plan, item)).padding(.horizontal, 6)
             Divider().padding(.leading, 12)
         }
     }
@@ -241,65 +235,18 @@ struct PlanRowsView: View {
     let plan: ProjectPlan
     let items: [PlanItem]
     let filter: PlansView.Filter?
-    @State private var expanded: Set<String> = []
+    @Environment(\.workIndex) private var index
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(items.filter { filter?.matches($0) ?? true }) { item in
-                    PlanItemRow(plan: plan, item: item, items: items, expanded: expanded.contains(item.id)) {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            if expanded.contains(item.id) { expanded.remove(item.id) } else { expanded.insert(item.id) }
-                        }
-                    }
-                    .padding(.horizontal, 12)
+                    WorkRow(item: index.item(plan, item)).padding(.horizontal, 6)
                     Divider().padding(.leading, 12)
                 }
             }
             .padding(.vertical, 4)
         }
-    }
-}
-
-struct PlanItemRow: View {
-    let plan: ProjectPlan
-    let item: PlanItem
-    let items: [PlanItem]
-    let expanded: Bool
-    let toggle: () -> Void
-    var reason: ReasonLine? = nil
-    @Environment(AgentStore.self) private var agents
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                RoundedRectangle(cornerRadius: 2).fill(item.status.color).frame(width: 4, height: 30)
-                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] }
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(item.row.displayLabel).fontWeight(.semibold)
-                        PlanRef(plan: plan, row: item.row)
-                        Text(item.row.title ?? "").lineLimit(1)
-                    }
-                    PlanBadges(plan: plan, item: item, items: items)
-                    if let reason { reason.font(.caption) }
-                    if let note = item.row.note, item.status != .done {
-                        Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(expanded ? nil : 1)
-                    }
-                }
-                Spacer(minLength: 6)
-                if let pr = item.pr, let session = agents.session(for: pr), session.state != .inactive {
-                    AgentStateBadge(session: session).help("Agent: \(session.displayTitle) — \(session.stateHelp)")
-                }
-                PlanLinks(plan: plan, item: item)
-            }
-            if expanded {
-                PlanItemDetail(plan: plan, item: item, items: items).padding(.leading, 12)
-            }
-        }
-        .padding(.vertical, 6)
-        .contentShape(Rectangle())
-        .onTapGesture(perform: toggle)
     }
 }
 
@@ -403,48 +350,13 @@ struct PlanLinks: View {
     }
 }
 
-/// Scope, what it needs and unblocks, and who the PR waits on.
-struct PlanItemDetail: View {
-    let plan: ProjectPlan
-    let item: PlanItem
-    let items: [PlanItem]
-
-    var body: some View {
-        let byId = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let name = { (id: String) in byId[id].map { "\($0.row.displayLabel) (\($0.status.label.lowercased()))" } ?? id }
-        let unblocks = items.filter { ($0.row.deps ?? []).contains(item.id) }.map(\.row.displayLabel)
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 4) {
-            if let deps = item.row.deps, !deps.isEmpty { line("Needs", deps.map(name).joined(separator: ", ")) }
-            if let soft = item.row.soft, !soft.isEmpty { line("Works end to end after", soft.map(name).joined(separator: ", ")) }
-            if !unblocks.isEmpty { line("Unblocks", unblocks.joined(separator: ", ")) }
-            if let pr = item.pr {
-                if !pr.approvers.isEmpty { line("Approved", pr.approvers.joined(separator: ", "), .green) }
-                if !pr.changeRequesters.isEmpty { line("Changes requested", pr.changeRequesters.joined(separator: ", "), .red) }
-                if !pr.pendingReviewers.isEmpty { line("Waiting on", pr.pendingReviewers.joined(separator: ", "), .orange) }
-            }
-            if let size = item.row.size { line("Size", size) }
-            if let scope = item.row.scope { line("Scope", scope) }
-            if let note = item.row.note { line("Now", note) }
-        }
-        .font(.caption)
-        .textSelection(.enabled)
-    }
-
-    private func line(_ key: String, _ value: String, _ color: Color = .primary) -> some View {
-        GridRow {
-            Text(key).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
-            Text(value).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
 // MARK: - Map
 
 struct PlanMapView: View {
     let plan: ProjectPlan
     let items: [PlanItem]
     let filter: PlansView.Filter?
-    @Binding var selected: String?
+    @Environment(WorkSelection.self) private var selection
     @AppStorage("planZoom") private var zoom = 1.0
     @State private var pinchBase: Double?
     @State private var hovered: String?
@@ -453,47 +365,48 @@ struct PlanMapView: View {
 
     var body: some View {
         let layout = layoutPlan(plan)
-        let byId = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let focus = hovered.map { relatedRows($0, in: plan.file.prs) }
-        VStack(spacing: 0) {
-            GeometryReader { geo in
+        let prefix = plan.id + "#"
+        let selected = selection.id.flatMap { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : nil }
+        GeometryReader { geo in
+            ScrollViewReader { proxy in
                 ScrollView([.horizontal, .vertical]) {
                     PlanCanvas(plan: plan, items: items, layout: layout, focus: focus, filter: filter, selected: selected,
                                hover: { id, on in hovered = on ? id : (hovered == id ? nil : hovered) },
-                               tap: { id in selected = selected == id ? nil : id })
+                               tap: { id in selection.show(prefix + id) })
                         .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
                         .scaleEffect(zoom, anchor: .topLeading)
                         .frame(width: layout.size.width * zoom, height: layout.size.height * zoom, alignment: .topLeading)
+                        .background(alignment: .topLeading) { anchors(layout) }
                 }
-                .gesture(MagnifyGesture()
-                    .onChanged { v in
-                        let base = pinchBase ?? zoom
-                        pinchBase = base
-                        zoom = min(1.5, max(0.2, base * v.magnification))
-                    }
-                    .onEnded { _ in pinchBase = nil })
-                .overlay(alignment: .topTrailing) { zoomBar(fit: geo.size.width / max(layout.size.width, 1)) }
+                .task(id: selection.mapFocus) {
+                    guard let id = selection.mapFocus else { return }
+                    // A map that just appeared has no content size to scroll in yet.
+                    try? await Task.sleep(for: .milliseconds(80))
+                    withAnimation(.snappy) { proxy.scrollTo(id, anchor: .center) }
+                    selection.mapFocus = nil
+                }
             }
-            if let id = selected, let item = byId[id] {
-                Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            Text(item.row.displayLabel).fontWeight(.semibold)
-                            PlanRef(plan: plan, row: item.row)
-                            Text(item.row.title ?? "")
-                            Spacer()
-                            PlanLinks(plan: plan, item: item)
-                            Button { selected = nil } label: { Image(systemName: "xmark.circle.fill") }
-                                .buttonStyle(.borderless).foregroundStyle(.secondary).help("Close")
-                        }
-                        PlanBadges(plan: plan, item: item, items: items)
-                        PlanItemDetail(plan: plan, item: item, items: items)
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            .gesture(MagnifyGesture()
+                .onChanged { v in
+                    let base = pinchBase ?? zoom
+                    pinchBase = base
+                    zoom = min(1.5, max(0.2, base * v.magnification))
                 }
-                .frame(height: 150)
+                .onEnded { _ in pinchBase = nil })
+            .overlay(alignment: .topTrailing) { zoomBar(fit: geo.size.width / max(layout.size.width, 1)) }
+        }
+    }
+
+    /// Scroll targets at the cards' scaled frames; the cards themselves sit at offsets, which
+    /// `scrollTo` can't see.
+    private func anchors(_ layout: PlanLayout) -> some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(layout.positions.sorted { $0.key < $1.key }, id: \.key) { id, at in
+                Color.clear
+                    .frame(width: PlanLayout.cardWidth * zoom, height: PlanLayout.cardHeight * zoom)
+                    .padding(.leading, at.x * zoom).padding(.top, at.y * zoom)
+                    .id(id)
             }
         }
     }
@@ -527,6 +440,7 @@ struct PlanCard: View {
     let item: PlanItem
     let items: [PlanItem]
     let selected: Bool
+    @Environment(\.workIndex) private var index
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -539,7 +453,11 @@ struct PlanCard: View {
                     .background(item.status.color.opacity(0.15), in: RoundedRectangle(cornerRadius: 3))
                     .foregroundStyle(item.status.color)
             }
-            Text(item.row.title ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            HStack(spacing: 6) {
+                Text(item.row.title ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 0)
+                LinkStripView(item: index.item(plan, item), compact: true)
+            }
             PlanBadges(plan: plan, item: item, items: items, compact: true)
             if let note = item.row.note, item.status != .done {
                 Text(note).font(.caption2).foregroundStyle(.secondary).lineLimit(2)

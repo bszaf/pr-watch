@@ -2,12 +2,14 @@ import SwiftUI
 
 /// A sidebar entry. `rawValue` is what `@SceneStorage` and the Go menu store.
 enum SidebarItem: Hashable {
-    case needsMe, project(String), soloPRs, soloBranches, reviewsRequested, reviewsOther, agents, activity
+    case needsMe, outOfSync, project(String), soloPRs, soloTickets, soloBranches, reviewsRequested, reviewsOther, agents, activity
 
     init?(rawValue: String) {
         switch rawValue {
         case "needsMe": self = .needsMe
+        case "outOfSync": self = .outOfSync
         case "soloPRs": self = .soloPRs
+        case "soloTickets": self = .soloTickets
         case "soloBranches": self = .soloBranches
         case "reviewsRequested": self = .reviewsRequested
         case "reviewsOther": self = .reviewsOther
@@ -21,8 +23,10 @@ enum SidebarItem: Hashable {
     var rawValue: String {
         switch self {
         case .needsMe: "needsMe"
+        case .outOfSync: "outOfSync"
         case .project(let id): "project:" + id
         case .soloPRs: "soloPRs"
+        case .soloTickets: "soloTickets"
         case .soloBranches: "soloBranches"
         case .reviewsRequested: "reviewsRequested"
         case .reviewsOther: "reviewsOther"
@@ -46,28 +50,47 @@ struct ContentView: View {
     @Environment(ProjectStore.self) private var projects
     @Environment(AgentStore.self) private var agents
     @Environment(PlanStore.self) private var plans
+    @Environment(LinearStore.self) private var linear
     @Environment(\.openSettings) private var openSettings
     @SceneStorage("sidebar") private var sidebar = SidebarItem.needsMe.rawValue
     /// Set by the menu-bar dropdown to open the window on an entry.
     @AppStorage("sidebarRequest") private var request = ""
+    @State private var work = WorkSelection()
 
     private var selection: Binding<SidebarItem?> {
         Binding(get: { SidebarItem(rawValue: sidebar) }, set: { if let item = $0 { sidebar = item.rawValue } })
     }
 
     var body: some View {
-        let items = WorkBoard.items(store, plans, projects, agents)
+        let items = WorkBoard.items(store, plans, projects, agents, linear)
+        let sync = WorkBoard.sync(items, plans, linear, ignored: store.settings.ignoredSync)
+        let index = WorkIndex(byId: Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }))
         NavigationSplitView {
-            sidebarList(items)
+            sidebarList(items, outOfSync: sync.shown.count)
                 .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 320)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(spacing: 0) { Divider(); footer }
                 }
         } detail: {
             // Empty states size to their content; without this the detail column collapses.
-            detail(items).frame(maxWidth: .infinity, maxHeight: .infinity)
+            detail(items, sync: sync, index: index).frame(maxWidth: .infinity, maxHeight: .infinity)
+                .inspector(isPresented: $work.inspector) {
+                    let item = work.id.flatMap { inspected($0, index) }
+                    WorkInspector(item: item, issues: item.map { i in sync.shown.filter { $0.items.contains(i.id) } } ?? [])
+                        .inspectorColumnWidth(min: 260, ideal: 320, max: 440)
+                }
         }
+        .environment(work)
+        .environment(\.workIndex, index)
+        .environment(\.syncDisagree, disagreements(sync.shown))
         .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { work.inspector.toggle() } label: {
+                    Label("Inspector", systemImage: "sidebar.trailing")
+                }
+                .keyboardShortcut("i", modifiers: [.command, .option])
+                .help("Show or hide the inspector (⌥⌘I)")
+            }
             ToolbarItem(placement: .primaryAction) {
                 Button { openSettings() } label: {
                     Label("Settings", systemImage: "gearshape")
@@ -85,16 +108,25 @@ struct ContentView: View {
         }
     }
 
+    /// A work item, or a merged plan row (`<plan path>#<row id>`), which isn't one.
+    private func inspected(_ id: String, _ index: WorkIndex) -> WorkItem? {
+        if let item = index.byId[id] { return item }
+        guard let plan = plans.plans.first(where: { id.hasPrefix($0.id + "#") }) else { return nil }
+        let row = String(id.dropFirst(plan.id.count + 1))
+        return plans.items(plan).first { $0.id == row }.map { index.item(plan, $0) }
+    }
+
     private func takeRequest() {
         guard !request.isEmpty else { return }
         sidebar = request
         request = ""
     }
 
-    private func sidebarList(_ items: [WorkItem]) -> some View {
+    private func sidebarList(_ items: [WorkItem], outOfSync: Int) -> some View {
         let now = items.filter { $0.tier == .now }
         return List(selection: selection) {
             entry(.needsMe, "Needs me", "tray.full", count: now.count)
+            entry(.outOfSync, "Out of sync", "arrow.triangle.2.circlepath", count: outOfSync)
             Section("Projects") {
                 if plans.plans.isEmpty {
                     entry(.project(""), "Add a plan", "plus.circle", count: 0)
@@ -108,6 +140,9 @@ struct ContentView: View {
             }
             Section("Solo work") {
                 entry(.soloPRs, "PRs and tasks", "arrow.triangle.pull", count: soloPRs(items).count)
+                if linear.hasKey {
+                    entry(.soloTickets, "Tickets", "ticket", count: tickets(items).count)
+                }
                 entry(.soloBranches, "Branches without a PR", "arrow.triangle.branch", count: branches(items).count)
             }
             Section("Reviews") {
@@ -128,31 +163,43 @@ struct ContentView: View {
         Label(title, systemImage: symbol).badge(count).tag(item)
     }
 
-    private func soloPRs(_ items: [WorkItem]) -> [PullRequest] {
-        items.filter { $0.desk == .solo }.compactMap(\.pr)
+    private func soloPRs(_ items: [WorkItem]) -> [WorkItem] {
+        items.filter { $0.desk == .solo && $0.pr != nil }
     }
 
-    private func branches(_ items: [WorkItem]) -> [LocalProject] {
-        items.filter { $0.desk == .solo && $0.pr == nil }.compactMap(\.worktree)
+    /// Linear tickets of mine outside every plan that nothing else carries yet.
+    private func tickets(_ items: [WorkItem]) -> [WorkItem] {
+        items.filter { $0.desk == .solo && $0.issue != nil && $0.pr == nil && $0.planItem == nil && $0.worktree == nil }
     }
 
-    private func reviews(_ items: [WorkItem], requested: Bool) -> [PullRequest] {
-        items.filter { $0.desk == .review }.compactMap(\.pr).filter { $0.isReview == requested }
+    private func branches(_ items: [WorkItem]) -> [WorkItem] {
+        items.filter { $0.desk == .solo && $0.pr == nil && $0.worktree != nil }
     }
 
-    @ViewBuilder private func detail(_ items: [WorkItem]) -> some View {
+    private func reviews(_ items: [WorkItem], requested: Bool) -> [WorkItem] {
+        items.filter { $0.desk == .review && $0.pr?.isReview == requested }
+    }
+
+    @ViewBuilder private func detail(_ items: [WorkItem], sync: (shown: [SyncIssue], ignored: [SyncIssue]),
+                                     index: WorkIndex) -> some View {
         switch SidebarItem(rawValue: sidebar) ?? .needsMe {
         case .needsMe:
             NeedsMeView(items: items) { sidebar = $0.rawValue }
+        case .outOfSync:
+            OutOfSyncView(shown: sync.shown, ignored: sync.ignored, items: index.byId)
         case .project(let id):
             if let plan = plans.plans.first(where: { $0.id == id }) {
-                PlansView(plan: plan, extra: items.filter { $0.plan?.id == id && $0.planItem == nil }.compactMap(\.pr))
+                PlansView(plan: plan, extra: items.filter { $0.plan?.id == id && $0.planItem == nil && ($0.pr != nil || $0.issue != nil) })
             } else {
                 NoPlansView()
             }
         case .soloPRs:
             prList(soloPRs(items), emptyLabel: "No PRs outside your plans")
                 .navigationTitle("PRs and tasks")
+        case .soloTickets:
+            prList(tickets(items), emptyLabel: "No tickets of yours outside your plans")
+                .navigationTitle("Tickets")
+                .navigationSubtitle("Assigned to you in Linear, with no branch or PR yet")
         case .soloBranches:
             ProjectsView(withoutPR: branches(items))
                 .navigationTitle("Branches without a PR")
@@ -182,26 +229,30 @@ struct ContentView: View {
         }
     }
 
-    /// Poll countdown + refresh, under the sidebar.
+    /// Poll countdown + refresh, under the sidebar, and Linear's sync age when a key is set.
     private var footer: some View {
-        HStack(spacing: 10) {
-            countdown
-            Spacer()
-            Button {
-                Task { await store.refresh() }
-                Task { await projects.scan() }
-                Task { await agents.scan() }
-            } label: {
-                Image(systemName: "arrow.clockwise")
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 10) {
+                countdown
+                Spacer()
+                Button {
+                    Task { await store.refresh() }
+                    Task { await projects.scan() }
+                    Task { await agents.scan() }
+                    Task { await linear.refresh(manual: true) }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.borderless)
+                .disabled(store.isRefreshing)
+                .help("Refresh now")
             }
-            .buttonStyle(.borderless)
-            .disabled(store.isRefreshing)
-            .help("Refresh now")
+            if linear.hasKey { LinearSyncLine() }
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
     }
 
-    @ViewBuilder private func prList(_ prs: [PullRequest], emptyLabel: String) -> some View {
+    @ViewBuilder private func prList(_ prs: [WorkItem], emptyLabel: String) -> some View {
         if let error = store.lastError, store.pullRequests.isEmpty {
             ContentUnavailableView {
                 Label("Can't load PRs", systemImage: "exclamationmark.triangle")
@@ -212,12 +263,10 @@ struct ContentView: View {
             ContentUnavailableView(emptyLabel, systemImage: "checkmark.circle",
                                    description: Text("Nothing to show here right now."))
         } else {
-            // ScrollView + LazyVStack (not List) so expanding a row animates its height
-            // smoothly — List doesn't animate variable row heights and flickers.
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(prs) { pr in
-                        PRRow(pr: pr).padding(.horizontal, 12)
+                    ForEach(prs) { item in
+                        WorkRow(item: item).padding(.horizontal, 6)
                         Divider()
                     }
                 }
@@ -313,12 +362,12 @@ struct FolderIcon: View {
 
 /// Feature branches with work and no open PR, then every other local project.
 struct ProjectsView: View {
-    let withoutPR: [LocalProject]
+    let withoutPR: [WorkItem]
     @Environment(ProjectStore.self) private var projects
     @State private var showOthers = false
 
     var body: some View {
-        let others = projects.visibleProjects.filter { p in !withoutPR.contains { $0.id == p.id } }
+        let others = projects.visibleProjects.filter { p in !withoutPR.contains { $0.worktree?.id == p.id } }
         Group {
             if projects.visibleProjects.isEmpty {
                 ContentUnavailableView(
@@ -331,7 +380,7 @@ struct ProjectsView: View {
                     if withoutPR.isEmpty {
                         Text("Every feature branch with recent work has an open PR.").foregroundStyle(.secondary)
                     }
-                    ForEach(withoutPR) { ProjectRow(project: $0) }
+                    ForEach(withoutPR) { WorkRow(item: $0) }
                     if !others.isEmpty {
                         DisclosureGroup("Other local projects (\(others.count))", isExpanded: $showOthers) {
                             ForEach(others) { ProjectRow(project: $0) }
@@ -347,7 +396,6 @@ struct ProjectsView: View {
 
 struct ProjectRow: View {
     let project: LocalProject
-    var reason: ReasonLine? = nil
     @Environment(PRStore.self) private var store
     @Environment(AgentStore.self) private var agents
 
@@ -373,7 +421,6 @@ struct ProjectRow: View {
                     if let last = project.lastCommit {
                         Text("· last commit \(last, style: .relative) ago")
                     }
-                    if let reason { Text("·"); reason }
                 }
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -530,137 +577,27 @@ struct ActivityRow: View {
     }
 }
 
-struct PRRow: View {
+/// A PR's failing checks, each with Ignore.
+struct PRChecks: View {
     let pr: PullRequest
-    var reason: ReasonLine? = nil
-    var tag: String? = nil
-    @Environment(ProjectStore.self) private var projects
-    @Environment(AgentStore.self) private var agents
-    @State private var expanded = false
-
-    private var subtitle: String {
-        let base = "\(pr.repo) \(pr.ref)"
-        return pr.author.isEmpty ? base : "\(base) · @\(pr.author)"
-    }
-
-    /// Why this PR is here — most-specific reason wins (skip "authored", my PRs need no badge).
-    private var relationBadge: (text: String, color: Color)? {
-        if pr.relations.contains(.reviewDirect) { return ("review: you", .blue) }
-        if pr.relations.contains(.reviewTeam) { return ("review: team", .purple) }
-        if pr.relations.contains(.mentioned) { return ("mentioned", .orange) }
-        if pr.relations.contains(.watched) { return ("watching", .secondary) }
-        return nil
-    }
-
-    private var canHandOff: Bool {
-        agents.liveSession(for: pr) != nil || projects.project(for: pr) != nil
-    }
-
-    private func sendToAgent() {
-        Task {
-            await AgentHandoff.send(prompt: agentPrompt(for: pr), session: agents.liveSession(for: pr),
-                                    path: projects.project(for: pr)?.path, settings: projects.settings)
-        }
-    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-            if expanded {
-                PRDetail(pr: pr)
-                    .padding(.leading, 26).padding(.top, 6).padding(.bottom, 2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(pr.checks.filter { $0.state.isFailure }, id: \.self) { check in
+                CheckLine(check: check, repo: pr.repo, ignored: pr.ignoredFailures.contains(check))
+            }
+            if !pr.checksComplete {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "ellipsis.circle").foregroundStyle(.secondary).frame(width: 14)
+                    Text("Only the first 100 checks are shown; ignoring needs them all").foregroundStyle(.secondary)
+                }
             }
         }
-        .padding(.vertical, 2)
-        .clipped()   // reveal the detail downward from the header, no overshoot flicker
-    }
-
-    private var header: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "chevron.right")
-                .font(.caption2).foregroundStyle(.secondary)
-                .rotationEffect(.degrees(expanded ? 90 : 0))
-                .frame(width: 10)
-            StatusIcons(pr: pr)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(pr.title).lineLimit(1)
-                    if pr.isDraft {
-                        Text("Draft").font(.caption2).padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(.secondary.opacity(0.2), in: Capsule())
-                            .help("This PR is a draft")
-                    }
-                    if let badge = relationBadge {
-                        Text(badge.text).font(.caption2).padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(badge.color.opacity(0.18), in: Capsule())
-                            .foregroundStyle(badge.color)
-                    }
-                    if pr.unresolvedThreads > 0 {
-                        let awaiting = pr.awaitingMyReply > 0
-                        Label("\(pr.unresolvedThreads)", systemImage: "bubble.left.and.bubble.right.fill")
-                            .labelStyle(.titleAndIcon).font(.caption2)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background((awaiting ? Color.orange : Color.secondary).opacity(0.18), in: Capsule())
-                            .foregroundStyle(awaiting ? Color.orange : Color.secondary)
-                            .help(awaiting
-                                  ? "\(pr.awaitingMyReply) unresolved comment(s) awaiting your reply"
-                                  : "\(pr.unresolvedThreads) unresolved conversation(s)")
-                    }
-                }
-                HStack(spacing: 4) {
-                    if let tag { Text(tag).fontWeight(.semibold) }
-                    Text(verbatim: subtitle)
-                    if let reason { Text("·"); reason }
-                }
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer()
-            if let session = agents.session(for: pr), session.state != .inactive {
-                AgentStateBadge(session: session)
-                    .help("Agent: \(session.displayTitle) — \(session.stateHelp)")
-            }
-            if pr.isMine, pr.needsAgent, canHandOff {
-                Button(action: sendToAgent) {
-                    Image(systemName: "paperplane.fill")
-                }
-                .buttonStyle(.borderless).foregroundStyle(.orange)
-                .help("Send to agent: \(agentPrompt(for: pr))")
-                .linkCursor()
-            }
-            if let project = projects.project(for: pr) {
-                Button {
-                    TerminalLauncher.open(path: project.path, settings: projects.settings)
-                } label: {
-                    Label(project.name, systemImage: "terminal")
-                        .labelStyle(.titleAndIcon).font(.caption).lineLimit(1)
-                }
-                .buttonStyle(.plain).foregroundStyle(.blue)
-                .help("Open worktree in terminal: \(project.path)")
-                .linkCursor()
-                .contextMenu {
-                    Button("Open in Terminal") { TerminalLauncher.open(path: project.path, settings: projects.settings) }
-                    Button("Reveal in Finder") {
-                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: project.path)
-                    }
-                }
-            }
-            Button {
-                if let url = URL(string: pr.url) { NSWorkspace.shared.open(url) }
-            } label: {
-                Image(systemName: "arrow.up.forward.square")
-            }
-            .buttonStyle(.borderless)
-            .help("Open on \(pr.provider.label)")
-            .linkCursor()
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() } }
+        .font(.caption)
     }
 }
 
-/// Expanded detail for a PR: reviewers, metadata, and local worktree + actions.
+/// A PR's reviewers, metadata, and local worktree + actions.
 struct PRDetail: View {
     let pr: PullRequest
     @Environment(ProjectStore.self) private var projects
@@ -668,21 +605,11 @@ struct PRDetail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            checks
             reviews
             metadata
             local
         }
         .font(.caption)
-    }
-
-    @ViewBuilder private var checks: some View {
-        ForEach(pr.checks.filter { $0.state.isFailure }, id: \.self) { check in
-            CheckLine(check: check, repo: pr.repo, ignored: pr.ignoredFailures.contains(check))
-        }
-        if !pr.checksComplete {
-            line("ellipsis.circle", "Only the first 100 checks are shown; ignoring needs them all", .secondary)
-        }
     }
 
     @ViewBuilder private var reviews: some View {
@@ -770,7 +697,7 @@ struct PRDetail: View {
     }
 }
 
-/// A failing check in the PR detail, with a toggle to ignore it repo-wide.
+/// A failing check, with a toggle to ignore it repo-wide.
 struct CheckLine: View {
     let check: CICheck
     let repo: String

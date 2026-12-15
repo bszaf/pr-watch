@@ -5,6 +5,7 @@ struct MenuBarView: View {
     @Environment(AgentStore.self) private var agents
     @Environment(PlanStore.self) private var plans
     @Environment(ProjectStore.self) private var projects
+    @Environment(LinearStore.self) private var linear
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @Environment(\.dismiss) private var dismiss
@@ -28,7 +29,7 @@ struct MenuBarView: View {
     private static let scrollAfter = 8
 
     var body: some View {
-        let items = WorkBoard.items(store, plans, projects, agents)
+        let items = WorkBoard.items(store, plans, projects, agents, linear)
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("PR Watch").font(.headline)
@@ -59,6 +60,25 @@ struct MenuBarView: View {
                 } else {
                     queue(groups)
                 }
+            }
+
+            let outOfSync = WorkBoard.sync(items, plans, linear, ignored: store.settings.ignoredSync).shown.count
+            if outOfSync > 0 {
+                Divider()
+                Button {
+                    show(.outOfSync)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(.orange)
+                        Text(verbatim: "Out of sync · \(outOfSync)").lineLimit(1)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(MenuRowButtonStyle())
+                .help("Open the Out of sync list")
+                .padding(.vertical, 2)
             }
 
             let live = agents.sessions.filter { $0.state != .inactive }
@@ -154,6 +174,8 @@ struct MenuBarView: View {
             AgentStateIcon(state: session.state)
         } else if let pr = item.pr {
             Text(pr.glyph)
+        } else if item.planItem == nil, item.worktree == nil, let issue = item.issue {
+            Image(systemName: issue.symbol).foregroundStyle(issue.color)
         } else {
             Image(systemName: item.worktree != nil ? "arrow.triangle.branch" : "point.3.connected.trianglepath.dotted")
                 .foregroundStyle(.secondary)
@@ -161,7 +183,7 @@ struct MenuBarView: View {
     }
 
     private func meta(_ item: WorkItem) -> String {
-        let ref = item.pr.map { "\($0.repo) \($0.ref)" } ?? item.planItem?.row.displayLabel ?? item.worktree?.name
+        let ref = item.pr.map { "\($0.repo) \($0.ref)" } ?? item.planItem?.row.displayLabel ?? item.worktree?.name ?? item.ticket
         return ([lens == .all ? item.desk.label : nil, ref].compactMap { $0 } + [""]).joined(separator: " · ")
     }
 
@@ -176,6 +198,8 @@ struct MenuBarView: View {
             return
         } else if let worktree = item.worktree {
             TerminalLauncher.open(path: worktree.path, settings: agents.settings)
+        } else if let url = item.issue.flatMap({ URL(string: $0.url) }) {
+            NSWorkspace.shared.open(url)
         }
         dismiss()
     }
