@@ -31,6 +31,7 @@ enum PRRelation: String, Codable, Sendable {
     case reviewTeam      // review requested from a team I'm on
     case mentioned       // I was @-mentioned
     case watched         // individually watched (custom PR)
+    case planned         // a row of a project plan
 }
 
 struct PullRequest: Identifiable, Sendable, Equatable {

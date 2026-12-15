@@ -163,6 +163,8 @@ struct AgentSession: Identifiable, Sendable, Equatable {
     let prLinks: [PRLink]
     let lastActivity: Date
     let state: AgentState
+    var exact = false              // state reported by a hook, not inferred from the transcript
+    var waitingReason: String? = nil
     var tty: String? = nil   // terminal of a running `claude` process in this cwd
 
     var folder: String { (cwd as NSString).lastPathComponent }
@@ -170,6 +172,16 @@ struct AgentSession: Identifiable, Sendable, Equatable {
         tty == nil ? "Open a terminal in \(cwd)" : "Switch to the terminal running this session (\(tty!))"
     }
     var displayTitle: String { title ?? lastPrompt ?? folder }
+    var stateLabel: String { state == .waiting && exact ? "Needs you" : state.label }
+    var stateHelp: String {
+        guard exact else { return state.help }
+        switch state {
+        case .waiting: return waitingReason ?? "Claude Code is waiting for your answer."
+        case .idle: return "The agent finished its turn — your move."
+        case .inactive: return "The session ended."
+        case .working: return state.help
+        }
+    }
 
     /// Whether this session belongs to one of `filters` (owner/repo, case-insensitive) via its
     /// cwd's repo or a linked PR. No filters = everything; a session outside any repo never matches.
@@ -194,7 +206,12 @@ struct AgentSession: Identifiable, Sendable, Equatable {
 func agentNotification(from old: AgentState?, to new: AgentState, session: AgentSession) -> PendingNotification? {
     let body = [session.folder, session.branch].compactMap { $0 }.joined(separator: " · ")
     switch (old, new) {
-    case (.working, .waiting):
+    case (.working, .waiting), (.idle, .waiting):
+        if session.exact {
+            return PendingNotification(title: "✋ Agent needs you — \(session.displayTitle)",
+                                       body: [session.waitingReason, body].compactMap { $0 }.joined(separator: "\n"))
+        }
+        guard old == .working else { return nil }
         return PendingNotification(title: "✋ Agent may need you — \(session.displayTitle)", body: body)
     case (.working, .idle), (.waiting, .idle):
         return PendingNotification(title: "✅ Agent finished — \(session.displayTitle)", body: body)

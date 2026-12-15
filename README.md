@@ -35,7 +35,7 @@ first launch macOS asks to allow notifications — **click Allow** (needed for c
 banners; otherwise it falls back to a non-clickable banner).
 
 You'll get:
-- a **window** with *Mine / Review / Others / Agents / Activity / Projects* tabs, and
+- a **window** with *Mine / Review / Others / Agents / Activity / Projects / Plans* tabs, and
 - a **menu-bar item** (a ✓ checklist icon + open-PR count; a ✋ hand while an AI agent may
   need you) with a quick dropdown: a one-line summary of today, live agent sessions, and open PRs.
 
@@ -105,12 +105,14 @@ Tabs (segmented control in the titlebar):
 - **Review** — review requested from you, directly or via a team you're on.
 - **Others** — PRs that @-mention you, plus PRs you individually watch.
 - **Agents** — your Claude Code sessions from the last 24 hours, read-only from their
-  transcripts in `~/.claude/projects` (nothing to install, no API calls). Each shows its
+  transcripts in `~/.claude/projects` (no API calls; works without the hooks). Each shows its
   title, folder, branch, and state: **Working**, **May need you** (no output for 15s+ after a
   tool call — usually a permission prompt, sometimes a long command; never shown when
   permissions are bypassed), **Finished** (turn over — your move), or **Inactive** (silent
   mid-turn for a long time). A session is tied to a PR when it created/linked it or sits on
-  its head branch; that PR's row gets an *agent* badge. The **Repositories** filter applies
+  its head branch; that PR's row gets an *agent* badge. With the **Claude Code hooks** installed
+  (Settings → Agents) states come from the session itself: **Needs you** (a permission prompt or
+  question, with its message), **Finished**, and ended sessions, instead of the silence heuristic. The **Repositories** filter applies
   here too (by the session folder's origin repo or a linked PR). The terminal button
   switches to the iTerm2/Terminal tab already running that `claude` process (matched by
   tty), or opens a new one in the session folder when none is running. Each process is tied
@@ -130,6 +132,13 @@ Tabs (segmented control in the titlebar):
   uncommitted changes, the agent working in it, and **no open PR** for a feature branch
   with recent (7 days) or uncommitted work but no open PR. Such a row can hand the branch
   to an agent ("finish the work and open a PR").
+
+- **Plans** — multi-PR projects from `*.plan.json` files (see *Project plans*), as a **Map**
+  (lanes × dependency depth with arrows, like the PR map board; hover a card to trace what it
+  needs and unblocks, click it for scope and reviewers; zoom with ⌘−/⌘+/⌘0, pinch, or *Fit*) or a
+  **List** grouped by readiness: *Ready to merge* (deps merged, approved, CI green), *Can go to
+  master* (deps merged, PR open), *Can start* (deps merged, no PR yet), *Blocked* (waits on an
+  unmerged dep), *Merged*. Status chips on top filter both views.
 
 **Expandable PR rows** — click a PR to reveal details: failing checks (GitHub; summary on
 hover, a link to their run, and an eye button to ignore the check in that repo or undo it),
@@ -152,6 +161,51 @@ open PR.
 A bottom **status bar** shows the live poll countdown + refresh; the titlebar also holds the
 **Watched PRs** popover (individually-watched PRs) and **Settings**.
 
+## Project plans
+
+A plan is `~/.claude/pr-maps/<name>.plan.json` (folder configurable): the PR map board's
+`meta/board` fields plus its rows, so the `pr-map` skill writes the same data to both.
+
+```json
+{
+  "version": 1, "title": "Business Application", "repo": "owner/repo",
+  "boardUrl": "https://claude.ai/artifact/…", "linearWorkspace": "acme", "requiredApprovals": 2,
+  "branchPattern": "optional regex on head branches",
+  "lanes": [{"id": "B", "name": "B · Business"}], "blocked": ["…"], "defaults": ["…"],
+  "prs": [{"id": "p4-2", "label": "4.2", "title": "…", "lane": "B", "order": 3, "deps": ["p4-1"],
+           "soft": [], "pr": 21688, "repo": "only when not the default", "ticket": "RVR-27335",
+           "status": "TODO|DRAFT|WAITING_FOR_REVIEW|REVIEW|DONE", "note": "…", "scope": "…",
+           "size": "…", "next": true}]
+}
+```
+
+- **Live state** — plan PRs not marked `DONE` join the regular poll (phase A as extra
+  `repository.pullRequest` blocks with their `state`, phase B for reviews), so a poll stays at two
+  queries. A merged PR is remembered and never fetched again. GitHub's state overrides the plan's
+  status the way the board does (merged → Merged, ready → In review, a draft stays Draft unless the
+  plan says Waiting for your review).
+- **`<name>.live.json`** — rewritten next to the plan whenever a planned PR's state changes, in the
+  board's `live/prs` format, so the board can be fed without a separate GitHub poller.
+- **New PRs** — a PR of mine whose head branch names a ticket the plan tracks (`…/rvr-123-…`) or
+  matches `branchPattern` is appended to the plan file (lane of the ticket's row, else `new`).
+- **Banners** — when a row gets unblocked, or becomes ready to merge.
+
+## Claude Code hooks
+
+Settings → Agents → *Install PR Watch hooks* adds entries to `~/.claude/settings.json` (other
+hooks are kept; the first install saves `settings.json.pr-watch-backup`) that run the
+`pr-watch-hook` helper, copied from the app bundle to
+`~/Library/Application Support/PRWatch/agent-hooks/bin`.
+
+- **State** — `PermissionRequest`, `Notification`, `Stop`, `StopFailure`, `SessionEnd`,
+  `UserPromptSubmit` and `PostToolUse` (all but the two context events run async) leave each
+  session's latest event in `agent-hooks/state/<session>.json`; the app watches that folder.
+- **Context** — on `SessionStart`, and on `UserPromptSubmit` when it changed, a session whose
+  folder is a worktree with an open PR is told that PR's CI (failing checks), reviews, unresolved
+  threads, conflicts and plan row (what it waits on, what it unblocks, the plan note). The app
+  keeps `agent-hooks/context.json` current; the helper only reads it.
+- **New PRs** — `gh pr create` in a session triggers an immediate poll.
+
 ## Settings
 
 Native tabbed preferences:
@@ -163,11 +217,13 @@ Native tabbed preferences:
   GitLab) the host URL; **watch scope** (authored and/or review-requested and/or mentions);
   and **Repositories** — a list limiting which repos to watch, PRs and agent sessions alike (empty = all), with suggestions
   drawn from local projects and open PRs.
-- **Projects** — folders to scan for local git projects, and which **terminal** to open a
+- **Projects** — folders to scan for local git projects, which **terminal** to open a
   project in (iTerm2 new tab / Terminal / custom `{path}` command, plus `{command}` to run
-  Send-to-agent's command); and **AI agents** — toggle Claude Code session tracking and set
-  the agent command.
-- **Notifications** — CI / review / merge-conflict / comment-awaiting-reply / merged-or-closed (my PRs) / AI-agent trigger toggles +
+  Send-to-agent's command), and **Project plans** — the plan folder and whether my new PRs are
+  added to their plan.
+- **Agents** — toggle Claude Code session tracking, set the agent command, install the
+  **Claude Code hooks**, and whether sessions are told their branch's PR status.
+- **Notifications** — CI / review / merge-conflict / comment-awaiting-reply / merged-or-closed (my PRs) / AI-agent / plan (unblocked, ready to merge) trigger toggles +
   "Send test notification".
 - **Checks** — per-repo **ignored checks** (GitHub). A failing ignored check (e.g. an
   approval gate that isn't a build) doesn't turn the PR's CI red, mark it for an agent, or
@@ -184,7 +240,7 @@ Sources/PRWatch/
   PRWatchApp.swift         @main: WindowGroup + MenuBarExtra + Settings; UN click handling
   ContentView.swift        window: titlebar tabs, expandable PR rows, Projects, status footer
   MenuBarView.swift        menu-bar dropdown: compact list + refresh/window/settings/quit
-  SettingsView.swift       tabbed prefs: General / Sources / Projects / Notifications / Checks
+  SettingsView.swift       tabbed prefs: General / Sources / Projects / Agents / Notifications / Checks
   PRStore.swift            @Observable @MainActor: concurrent multi-provider fetch + diff→notify
   Provider.swift           Provider enum, token source, per-provider status model
   GitHubClient.swift       GitHub token resolution + two-phase GraphQL (light list + targeted
@@ -195,6 +251,10 @@ Sources/PRWatch/
   AgentStore.swift         @Observable live agent sessions + state-change notifications
   AgentsView.swift         Agents tab, agent state icon/badge
   AgentHandoff.swift       Send to agent: prompt from PR state, handoff plan, delivery
+  AgentHooks.swift         hook install/uninstall, hook state → agent state, session context export
+  ProjectPlan.swift        plan file model, live status, readiness, map layout, new-PR rows, live.json
+  PlanStore.swift          @Observable plans from the plan folder; live.json, auto-add, plan banners
+  PlansView.swift          Plans tab: readiness list and zoomable dependency map
   DailyProgress.swift      Today's tally (Activity strip, menu-bar summary)
   TerminalLauncher.swift   open a project in iTerm2 / Terminal / a custom command
   NotificationRules.swift  pure transition→activity/notification logic (unit-tested)
@@ -204,7 +264,9 @@ Sources/PRWatch/
   Keychain.swift           per-provider PAT storage
   AppSettings.swift        @Observable settings persisted to UserDefaults
   LaunchAgent.swift        install/remove launchd LaunchAgent
-Tests/PRWatchTests/        Swift Testing suites (rules, mergeable dedupe, PR parsing, agent sessions)
+Sources/HookKit/           shared with the helper: hook record, paths, the handler itself
+Sources/PRWatchHook/       `pr-watch-hook` executable (Foundation only, bundled in Contents/Helpers)
+Tests/PRWatchTests/        Swift Testing suites (rules, mergeable dedupe, PR parsing, agent sessions, plans, hooks)
 build.sh / test.sh
 scripts/toolchain.sh       CLT workarounds sourced by both (SDK pin, swift-testing plugin path)
 ```

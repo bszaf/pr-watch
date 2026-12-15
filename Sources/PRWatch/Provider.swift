@@ -79,6 +79,8 @@ struct ProviderResult: Sendable {
     var checksCache: [String: CachedChecks]? = nil    // GitHub: per-PR check lists of failing PRs
     var closed: [ClosedPR] = []                       // previously seen PRs now merged/closed
     var unresolvedVanished: Set<String> = []          // vanished ids whose final state is unknown yet
+    var planned: [PullRequest] = []                   // open plan PRs outside the watched set
+    var planStates: [String: String] = [:]            // plan PR id → MERGED / CLOSED
 }
 
 /// A previously watched PR that left the open set because it was merged or closed.

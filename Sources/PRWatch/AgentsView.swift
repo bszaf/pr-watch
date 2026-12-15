@@ -9,7 +9,7 @@ struct AgentsView: View {
                 "No agent sessions", systemImage: "sparkles",
                 description: Text(agents.settings.watchAgents
                     ? "Claude Code sessions active in the last 24 hours show up here."
-                    : "Turn on Settings → Projects → Track Claude Code sessions.")
+                    : "Turn on Settings → Agents → Track Claude Code sessions.")
             )
         } else {
             List(agents.sessions) { AgentRow(session: $0) }
@@ -29,7 +29,7 @@ struct AgentRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            AgentStateIcon(state: session.state).frame(width: 20)
+            AgentStateIcon(state: session.state, help: session.stateHelp).frame(width: 20)
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.displayTitle).fontWeight(.medium).lineLimit(1)
                 HStack(spacing: 4) {
@@ -60,7 +60,7 @@ struct AgentRow: View {
         }
         .padding(.vertical, 2)
         .opacity(session.state == .inactive ? 0.55 : 1)
-        .help(session.state.help)
+        .help(session.stateHelp)
     }
 
     @ViewBuilder private var prChip: some View {
@@ -92,22 +92,24 @@ struct AgentRow: View {
 
 struct AgentStateIcon: View {
     let state: AgentState
+    var help: String? = nil
 
     var body: some View {
         Image(systemName: state.symbol)
             .foregroundStyle(state.color)
             .font(.system(size: 14))
             .symbolEffect(.pulse, isActive: state == .working)
-            .help(state.help)
+            .help(help ?? state.help)
     }
 }
 
 /// Compact capsule for PR rows that have an agent on them.
 struct AgentStateBadge: View {
-    let state: AgentState
+    let session: AgentSession
+    private var state: AgentState { session.state }
 
     var body: some View {
-        Label("agent: \(state.label.lowercased())", systemImage: state.symbol)
+        Label("agent: \(session.stateLabel.lowercased())", systemImage: state.symbol)
             .labelStyle(.titleAndIcon).font(.caption2)
             .padding(.horizontal, 5).padding(.vertical, 1)
             .background(state.color.opacity(0.18), in: Capsule())

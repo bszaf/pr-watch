@@ -23,11 +23,23 @@ final class PRStore {
     private(set) var nextPollDate: Date?
     private(set) var isRefreshing = false
     private(set) var rateLimitedUntil: Date?   // GitHub rate limit; next poll waits until this
+    /// Open plan PRs outside the watched set (see `PRRelation.planned`).
+    private(set) var plannedPRs: [PullRequest] = []
+    /// GitHub's state of every plan PR it reported on, keyed by lowercased `owner/repo#n`.
+    private(set) var planLive: [String: PlanLive] = [:]
+    /// `owner/repo#n` of the plan rows to fetch; set by `PlanStore`.
+    var planRefs: () -> [String] = { [] }
+    /// Runs after every refresh, once `pullRequests` and `planLive` are current.
+    var onRefresh: () -> Void = {}
 
     let settings: AppSettings
 
     private var timer: Timer?
     private var lastPRs: [Provider: [PullRequest]] = [:]   // keep last good results per provider
+    private var lastPlanned: [PullRequest] = []
+    private var planFinal: [String: String] = [:]   // lowercased owner/repo#n → MERGED / CLOSED
+    private var planMerged: Set<String> = []        // never re-fetched: a merge is final
+    private let planMergedKey = "planMerged"
     private var githubThreadCache: [String: CachedReview] = [:]   // per-PR review cache; only re-fetched when a PR changes
     private var githubChecksCache: [String: CachedChecks] = [:]
     private var reported: [PullRequest] = []   // as fetched, before ignored checks are applied
@@ -45,6 +57,8 @@ final class PRStore {
         activity = ActivityStore.load()
         viewerLogins = Self.decode([Provider: String].self, key: viewersKey) ?? [:]
         didInitialFetch = !snapshot.isEmpty
+        planMerged = Set(UserDefaults.standard.stringArray(forKey: planMergedKey) ?? [])
+        for ref in planMerged { planFinal[ref] = "MERGED" }
     }
 
     /// A PR I authored (vs. one I'm only reviewing / watching).
@@ -85,6 +99,8 @@ final class PRStore {
         let status: ProviderStatus
         var closed: [ClosedPR] = []
         var unresolvedVanished: Set<String> = []
+        var planned: [PullRequest] = []
+        var planStates: [String: String] = [:]
     }
 
     func refresh() async {
@@ -136,6 +152,35 @@ final class PRStore {
         let applied = applyingIgnoredChecks(merged)
         diffAndNotify(applied, closed: closed, failed: failed, retaining: retained)
         pullRequests = applied
+        if let gh = results[.github] ?? nil {
+            plannedPRs = applyingIgnoredChecks(gh.planned)
+            for (id, state) in gh.planStates {
+                guard let ref = GitHubClient.parseId(id) else { continue }
+                let key = "\(ref.repo)#\(ref.number)".lowercased()
+                planFinal[key] = state
+                if state == "MERGED" { planMerged.insert(key) }
+            }
+            UserDefaults.standard.set(planMerged.sorted(), forKey: planMergedKey)
+        }
+        rebuildPlanLive(final: planFinal)
+        onRefresh()
+    }
+
+    private func rebuildPlanLive(final: [String: String]) {
+        var live: [String: PlanLive] = [:]
+        for (ref, state) in final { live[ref] = state == "MERGED" ? .merged : .closed }
+        for pr in pullRequests + plannedPRs where pr.provider == .github {
+            live["\(pr.repo)#\(pr.number)".lowercased()] = .open(pr)
+        }
+        planLive = live
+    }
+
+    /// GitHub's word on `ref` (`owner/repo#n`), if it gave one.
+    func planLive(_ ref: String) -> PlanLive? { planLive[ref.lowercased()] }
+
+    /// Plan refs still worth asking GitHub about.
+    private func planQuery() -> [String] {
+        planRefs().filter { !planMerged.contains($0.lowercased()) }
     }
 
     private func applyingIgnoredChecks(_ prs: [PullRequest]) -> [PullRequest] {
@@ -164,7 +209,7 @@ final class PRStore {
                 ?? ProviderStatus(enabled: true, source: .none, user: viewerLogins[.github], error: nil)
             status.enabled = true
             status.error = GitHubError.rateLimited(until).errorDescription
-            return Loaded(prs: lastPRs[.github] ?? [], status: status)
+            return Loaded(prs: lastPRs[.github] ?? [], status: status, planned: lastPlanned)
         }
         do {
             let result: ProviderResult
@@ -173,7 +218,7 @@ final class PRStore {
                 result = try await GitHubClient(
                     authored: settings.watchAuthored, reviewRequested: settings.watchReviewRequested,
                     mentioned: settings.watchMentions,
-                    repoFilters: settings.repoFilters, customPRs: settings.customPRs)
+                    repoFilters: settings.repoFilters, customPRs: settings.customPRs, planPRs: planQuery())
                     .fetch(cache: githubThreadCache, checksCache: githubChecksCache, known: Set(snapshot.keys.filter { $0.hasPrefix("github:") }))
             case .gitlab:
                 result = try await GitLabClient(
@@ -181,6 +226,7 @@ final class PRStore {
                     repoFilters: settings.repoFilters, host: settings.gitlabHost).fetch()
             }
             lastPRs[provider] = result.prs
+            if provider == .github { lastPlanned = result.planned }
             // Proactive backoff: pause before the quota hits zero.
             if provider == .github {
                 if let tc = result.threadCache { githubThreadCache = tc }
@@ -193,7 +239,8 @@ final class PRStore {
             }
             return Loaded(prs: result.prs, status: ProviderStatus(
                 enabled: true, source: result.source, user: result.viewerLogin, error: nil),
-                closed: result.closed, unresolvedVanished: result.unresolvedVanished)
+                closed: result.closed, unresolvedVanished: result.unresolvedVanished,
+                planned: result.planned, planStates: result.planStates)
         } catch {
             if case let GitHubError.rateLimited(reset) = error {
                 rateLimitedUntil = reset ?? Date().addingTimeInterval(600)
@@ -205,7 +252,8 @@ final class PRStore {
             status.enabled = true
             status.user = viewerLogins[provider]
             status.error = msg
-            return Loaded(prs: lastPRs[provider] ?? [], status: status)
+            return Loaded(prs: lastPRs[provider] ?? [], status: status,
+                          planned: provider == .github ? lastPlanned : [])
         }
     }
 
@@ -221,6 +269,9 @@ final class PRStore {
         lastError = nil
         lastUpdated = Date()
         pullRequests = applyingIgnoredChecks(DemoData.pullRequests)
+        plannedPRs = DemoData.plannedPRs
+        rebuildPlanLive(final: DemoData.planFinal)
+        onRefresh()
     }
 
     func clearActivity() {

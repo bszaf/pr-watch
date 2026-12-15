@@ -30,13 +30,16 @@ struct GitHubClient {
     let mentioned: Bool
     let repoFilters: [String]    // owner/repo list; empty = all repos
     let customPRs: [String]      // "owner/repo#number"
+    let planPRs: [String]        // "owner/repo#number" of plan rows not known merged
 
-    init(authored: Bool, reviewRequested: Bool, mentioned: Bool, repoFilters: [String], customPRs: [String]) {
+    init(authored: Bool, reviewRequested: Bool, mentioned: Bool, repoFilters: [String], customPRs: [String],
+         planPRs: [String] = []) {
         self.authored = authored
         self.reviewRequested = reviewRequested
         self.mentioned = mentioned
         self.repoFilters = repoFilters.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         self.customPRs = customPRs
+        self.planPRs = planPRs
     }
 
     /// Parse "owner/repo#123" or a github.com PR URL into its parts.
@@ -159,6 +162,12 @@ struct GitHubClient {
         }
         add(block.mentioned?.nodes ?? [], .mentioned)
         add(block.custom, .watched)
+        // Plan PRs are fetched in any state; open ones join the set, the rest only report it.
+        var planStates: [String: String] = [:]
+        for node in block.planned {
+            guard let id = node.ghId else { continue }
+            if node.state == "OPEN" { add([node], .planned) } else if let state = node.state { planStates[id] = state }
+        }
 
         // Which PRs need a fresh thread/review fetch?
         var stale: [GraphQLResponse.Node] = []
@@ -216,6 +225,7 @@ struct GitHubClient {
 
         // Assemble PRs (fresh info for stale, cached info otherwise) and rebuild the cache.
         var prs: [PullRequest] = []
+        var planned: [PullRequest] = []
         var newCache: [String: CachedReview] = [:]
         var newChecks: [String: CachedChecks] = [:]
         for id in order {
@@ -230,7 +240,7 @@ struct GitHubClient {
                 newChecks[id] = c
                 if c.key == node.checksKey { pr.checks = c.checks; pr.checksComplete = c.complete }
             }
-            prs.append(pr)
+            if pr.relations == [.planned] { planned.append(pr) } else { prs.append(pr) }
             newCache[id] = CachedReview(
                 updatedAt: Self.cacheStamp(nodeUpdatedAt: node.updatedAt, wasStale: isStale,
                                            gotFresh: fresh[id] != nil, previous: cache[id]?.updatedAt),
@@ -239,7 +249,8 @@ struct GitHubClient {
         let (closed, unresolved) = Self.resolveVanished(vanished, finals: finals)
         return ProviderResult(prs: prs, viewerLogin: viewer, source: resolved.source,
                               rateLimitRemaining: remLast, rateLimitResetAt: resetLast,
-                              threadCache: newCache, checksCache: newChecks, closed: closed, unresolvedVanished: unresolved)
+                              threadCache: newCache, checksCache: newChecks, closed: closed, unresolvedVanished: unresolved,
+                              planned: planned, planStates: planStates)
     }
 
     /// Split vanished ids by their fetched final state. `finals == nil` (phase B failed) leaves
@@ -318,6 +329,11 @@ struct GitHubClient {
             guard let p = Self.parsePR(raw),
                   let owner = Self.safeName(p.owner), let repo = Self.safeName(p.repo) else { continue }
             blocks.append("c\(i): repository(owner: \"\(owner)\", name: \"\(repo)\") { pullRequest(number: \(p.number)) { \(Self.lightFields) } }")
+        }
+        for (i, raw) in planPRs.enumerated() {
+            guard let p = Self.parsePR(raw),
+                  let owner = Self.safeName(p.owner), let repo = Self.safeName(p.repo) else { continue }
+            blocks.append("q\(i): repository(owner: \"\(owner)\", name: \"\(repo)\") { pullRequest(number: \(p.number)) { state \(Self.lightFields) } }")
         }
         guard !blocks.isEmpty else { return nil }
         return "query { viewer { login } \(blocks.joined(separator: " ")) }"
@@ -439,14 +455,14 @@ struct GitHubCheckContext: Decodable {
     }
 }
 
-private struct GraphQLResponse: Decodable {
+struct GraphQLResponse: Decodable {
     let data: DataBlock?
     let errors: [GQLError]?
 
     struct GQLError: Decodable { let message: String }
 
-    /// Known aliases (`authored`, `reviewRequested`) plus arbitrary `c<N>` repository
-    /// blocks for custom PRs — decoded via dynamic keys.
+    /// Known aliases (`authored`, `reviewRequested`) plus arbitrary `c<N>` (custom PR) and
+    /// `q<N>` (plan PR) repository blocks — decoded via dynamic keys.
     struct DataBlock: Decodable {
         var viewer: Viewer?
         var authored: SearchBlock?
@@ -454,6 +470,7 @@ private struct GraphQLResponse: Decodable {
         var reviewDirect: SearchBlock?
         var mentioned: SearchBlock?
         var custom: [Node] = []
+        var planned: [Node] = []
 
         private struct Key: CodingKey {
             var stringValue: String
@@ -472,9 +489,9 @@ private struct GraphQLResponse: Decodable {
                 case "reviewDirect": reviewDirect = try c.decode(SearchBlock.self, forKey: key)
                 case "mentioned": mentioned = try c.decode(SearchBlock.self, forKey: key)
                 default:
-                    // Custom `c<N>` repository blocks; a bad/404 one decodes as null and is skipped.
+                    // A bad/404 repository block decodes as null and is skipped.
                     if let repo = try? c.decode(RepoBlock.self, forKey: key), let pr = repo.pullRequest {
-                        custom.append(pr)
+                        if key.stringValue.hasPrefix("q") { planned.append(pr) } else { custom.append(pr) }
                     }
                 }
             }

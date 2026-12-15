@@ -11,15 +11,18 @@ APP="PR Watch.app"
 echo "==> swift build -c ${CONFIG}"
 swift build -c "${CONFIG}"
 # The output dir differs between SwiftPM build systems (.build/release vs .build/out/...).
-BIN="$(swift build -c "${CONFIG}" --show-bin-path)/PRWatch"
+BIN_DIR="$(swift build -c "${CONFIG}" --show-bin-path)"
+BIN="${BIN_DIR}/PRWatch"
 
 echo "==> stopping PR Watch"
 pkill -x PRWatch 2>/dev/null || true
 
 echo "==> assembling ${APP}"
 rm -rf "${APP}"
-mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Resources"
+mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Resources" "${APP}/Contents/Helpers"
 cp "${BIN}" "${APP}/Contents/MacOS/PRWatch"
+# Claude Code hook helper; the app copies it to Application Support when hooks are installed.
+cp "${BIN_DIR}/PRWatchHook" "${APP}/Contents/Helpers/pr-watch-hook"
 cp Resources/AppIcon.icns "${APP}/Contents/Resources/AppIcon.icns"
 
 cat > "${APP}/Contents/Info.plist" <<'PLIST'
@@ -40,6 +43,7 @@ cat > "${APP}/Contents/Info.plist" <<'PLIST'
 PLIST
 
 echo "==> ad-hoc codesign"
+codesign --force --sign - "${APP}/Contents/Helpers/pr-watch-hook"
 codesign --force --deep --sign - "${APP}"
 
 # Skip launching in CI / when NO_OPEN is set (headless build & package).

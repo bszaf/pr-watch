@@ -10,6 +10,8 @@ struct SettingsView: View {
                 .tabItem { Label("Sources", systemImage: "point.3.filled.connected.trianglepath.dotted") }
             ProjectsSettings()
                 .tabItem { Label("Projects", systemImage: "folder") }
+            AgentSettings()
+                .tabItem { Label("Agents", systemImage: "sparkles") }
             NotificationSettings()
                 .tabItem { Label("Notifications", systemImage: "bell") }
             ChecksSettings()
@@ -235,7 +237,7 @@ private struct SourcesSettings: View {
 private struct ProjectsSettings: View {
     @Environment(PRStore.self) private var store
     @Environment(ProjectStore.self) private var projects
-    @Environment(AgentStore.self) private var agents
+    @Environment(PlanStore.self) private var plans
 
     var body: some View {
         @Bindable var settings = store.settings
@@ -273,18 +275,30 @@ private struct ProjectsSettings: View {
                 Text("Opening iTerm2/Terminal may prompt for Automation permission the first time.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("AI agents") {
-                Toggle("Track Claude Code sessions", isOn: $settings.watchAgents)
-                    .onChange(of: settings.watchAgents) { Task { await agents.scan() } }
-                Text("Reads session transcripts in ~/.claude/projects (read-only — nothing is installed) and shows them in the Agents tab and on matching PRs.")
+            Section("Project plans") {
+                HStack {
+                    TextField("Plan folder", text: $settings.planFolder).textFieldStyle(.roundedBorder)
+                    Button("Choose…", action: choosePlanFolder)
+                }
+                .onChange(of: settings.planFolder) { plans.reload() }
+                Text("Every *.plan.json file here is a project in the Plans tab. PR Watch writes <name>.live.json next to it with each planned PR's GitHub state, for the PR map board.")
                     .font(.caption).foregroundStyle(.secondary)
-                TextField("Agent command", text: $settings.agentCommand)
-                    .textFieldStyle(.roundedBorder)
-                Text("Starts a new agent for \u{201C}Send to agent\u{201D} when no session is running; {prompt} is replaced with the task. A custom terminal command needs a {command} placeholder to run it.")
+                Toggle("Add my new PRs to their plan", isOn: $settings.planAutoAdd)
+                Text("A PR of mine whose branch names a ticket the plan tracks (e.g. rvr-123) or matches the plan's branchPattern is appended to the plan file.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func choosePlanFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Choose"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        store.settings.planFolder = (url.path as NSString).abbreviatingWithTildeInPath
     }
 
     private func addFolder() {
@@ -299,6 +313,55 @@ private struct ProjectsSettings: View {
             settings.scanRoots.append(url.path)
         }
         Task { await projects.scan() }
+    }
+}
+
+// MARK: - Agents
+
+private struct AgentSettings: View {
+    @Environment(PRStore.self) private var store
+    @Environment(AgentStore.self) private var agents
+    @State private var hooksInstalled = HookInstaller.isInstalled()
+    @State private var hookError: String?
+
+    var body: some View {
+        @Bindable var settings = store.settings
+        Form {
+            Section("Claude Code sessions") {
+                Toggle("Track Claude Code sessions", isOn: $settings.watchAgents)
+                    .onChange(of: settings.watchAgents) { Task { await agents.scan() } }
+                Text("Reads session transcripts in ~/.claude/projects (read-only) and shows them in the Agents tab and on matching PRs.")
+                    .font(.caption).foregroundStyle(.secondary)
+                TextField("Agent command", text: $settings.agentCommand)
+                    .textFieldStyle(.roundedBorder)
+                Text("Starts a new agent for \u{201C}Send to agent\u{201D} when no session is running; {prompt} is replaced with the task. A custom terminal command needs a {command} placeholder to run it.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Claude Code hooks") {
+                Toggle("Install PR Watch hooks", isOn: Binding(get: { hooksInstalled }, set: setHooks))
+                    .disabled(HookInstaller.bundledHelper == nil && !hooksInstalled)
+                Text("Adds PR Watch's entries to ~/.claude/settings.json (other hooks stay; the first install saves settings.json.pr-watch-backup). Sessions then report exactly when they wait for a permission, finish, or end, instead of being guessed from the transcript. Takes effect in sessions started afterwards.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let hookError {
+                    Text(hookError).font(.caption).foregroundStyle(.red)
+                }
+                Toggle("Tell sessions about their branch's PR", isOn: $settings.agentContext)
+                    .disabled(!hooksInstalled)
+                Text("At session start, and on a prompt when something changed, the agent is told its PR's CI, reviews, unresolved threads, conflicts and plan row.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func setHooks(_ on: Bool) {
+        do {
+            if on { try HookInstaller.install() } else { try HookInstaller.uninstall() }
+            hookError = nil
+        } catch {
+            hookError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
+        hooksInstalled = HookInstaller.isInstalled()
     }
 }
 
@@ -317,6 +380,7 @@ private struct NotificationSettings: View {
                 Toggle("A comment awaits my reply", isOn: $settings.notifyComments)
                 Toggle("A PR of mine is merged or closed", isOn: $settings.notifyMerged)
                 Toggle("An AI agent finishes or may need me", isOn: $settings.notifyAgents)
+                Toggle("A planned PR gets unblocked or ready to merge", isOn: $settings.notifyPlan)
             }
             Section("Test") {
                 Button("Send test notification") {

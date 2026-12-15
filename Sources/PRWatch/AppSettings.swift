@@ -29,6 +29,7 @@ final class AppSettings {
     var notifyComments: Bool { didSet { d.set(notifyComments, forKey: "notifyComments") } }
     var notifyAgents: Bool { didSet { d.set(notifyAgents, forKey: "notifyAgents") } }
     var notifyMerged: Bool { didSet { d.set(notifyMerged, forKey: "notifyMerged") } }
+    var notifyPlan: Bool { didSet { d.set(notifyPlan, forKey: "notifyPlan") } }
     /// Command that starts an agent in a worktree; `{prompt}` is replaced, shell-quoted.
     var agentCommand: String { didSet { d.set(agentCommand, forKey: "agentCommand") } }
 
@@ -48,6 +49,13 @@ final class AppSettings {
     var ignoredChecks: [String: [String]] { didSet { d.set(ignoredChecks, forKey: "ignoredChecks") } }
     /// Explicitly-watched PRs, each "owner/repo#number".
     var customPRs: [String] { didSet { d.set(customPRs, forKey: "customPRs") } }
+
+    /// Folder holding `*.plan.json` project plans (Plans tab).
+    var planFolder: String { didSet { d.set(planFolder, forKey: "planFolder") } }
+    /// Append my new PRs that belong to a plan (by ticket or `branchPattern`) to its file.
+    var planAutoAdd: Bool { didSet { d.set(planAutoAdd, forKey: "planAutoAdd") } }
+    /// Hand Claude Code sessions their branch's PR status through the installed hooks.
+    var agentContext: Bool { didSet { d.set(agentContext, forKey: "agentContext") } }
 
     /// Directories scanned for local git projects (Projects tab).
     var scanRoots: [String] { didSet { d.set(scanRoots, forKey: "scanRoots") } }
@@ -80,6 +88,10 @@ final class AppSettings {
             "notifyComments": true,
             "notifyAgents": true,
             "notifyMerged": true,
+            "notifyPlan": true,
+            "planFolder": "~/.claude/pr-maps",
+            "planAutoAdd": true,
+            "agentContext": true,
             "agentCommand": "claude {prompt}",
             "watchAgents": true,
             "watchAuthored": true,
@@ -99,6 +111,10 @@ final class AppSettings {
         notifyComments = d.bool(forKey: "notifyComments")
         notifyAgents = d.bool(forKey: "notifyAgents")
         notifyMerged = d.bool(forKey: "notifyMerged")
+        notifyPlan = d.bool(forKey: "notifyPlan")
+        planFolder = d.string(forKey: "planFolder") ?? "~/.claude/pr-maps"
+        planAutoAdd = d.bool(forKey: "planAutoAdd")
+        agentContext = d.bool(forKey: "agentContext")
         agentCommand = d.string(forKey: "agentCommand") ?? "claude {prompt}"
         watchAgents = d.bool(forKey: "watchAgents")
         watchAuthored = d.bool(forKey: "watchAuthored")

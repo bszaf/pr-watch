@@ -7,12 +7,24 @@ struct PRWatchApp: App {
     @State private var store: PRStore
     @State private var projects: ProjectStore
     @State private var agents: AgentStore
+    @State private var plans: PlanStore
+    @State private var hookContext: HookContextExporter
 
     init() {
         let settings = AppSettings()
-        _store = State(initialValue: PRStore(settings: settings))
-        _projects = State(initialValue: ProjectStore(settings: settings))
-        _agents = State(initialValue: AgentStore(settings: settings))
+        let store = PRStore(settings: settings)
+        let projects = ProjectStore(settings: settings)
+        let agents = AgentStore(settings: settings)
+        let plans = PlanStore(settings: settings, prs: store)
+        let hookContext = HookContextExporter(prs: store, plans: plans, projects: projects, agents: agents)
+        store.onRefresh = { plans.afterRefresh(); hookContext.export() }
+        agents.onPRCreated = { Task { await store.refresh() } }
+        HookInstaller.refreshHelper()
+        _store = State(initialValue: store)
+        _projects = State(initialValue: projects)
+        _agents = State(initialValue: agents)
+        _plans = State(initialValue: plans)
+        _hookContext = State(initialValue: hookContext)
     }
 
     var body: some Scene {
@@ -21,11 +33,14 @@ struct PRWatchApp: App {
                 .environment(store)
                 .environment(projects)
                 .environment(agents)
+                .environment(plans)
                 // Min width keeps the titlebar segmented tabs from collapsing into overflow.
-                .frame(minWidth: 760, idealWidth: 860, minHeight: 520, idealHeight: 680)
+                .frame(minWidth: 820, idealWidth: 920, minHeight: 520, idealHeight: 680)
                 .task { store.start() }
                 .task { await projects.scan(); projects.start() }
                 .task { agents.start() }
+                .task { plans.start() }
+                .task { hookContext.start() }
         }
         .windowResizability(.contentMinSize)
 
@@ -44,6 +59,7 @@ struct PRWatchApp: App {
                 .environment(store)
                 .environment(projects)
                 .environment(agents)
+                .environment(plans)
         }
     }
 

@@ -15,6 +15,7 @@ struct ContentView: View {
         case agents = "Agents"
         case activity = "Activity"
         case projects = "Projects"
+        case plans = "Plans"
         var id: String { rawValue }
     }
 
@@ -31,7 +32,7 @@ struct ContentView: View {
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 14) {
                         tabGroup([.mine, .review, .others])   // pull requests
-                        tabGroup([.agents, .activity, .projects])   // views
+                        tabGroup([.agents, .activity, .projects, .plans])   // views
                     }
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
@@ -96,6 +97,7 @@ struct ContentView: View {
         case .agents: AgentsView()
         case .activity: ActivityView()
         case .projects: ProjectsView()
+        case .plans: PlansView()
         }
     }
 
@@ -289,8 +291,8 @@ struct ProjectRow: View {
                     .help("\(project.changedFiles) uncommitted file(s)")
             }
             if let session = agents.session(inFolder: project.path), session.state != .inactive {
-                AgentStateBadge(state: session.state)
-                    .help("Agent: \(session.displayTitle) — \(session.state.help)")
+                AgentStateBadge(session: session)
+                    .help("Agent: \(session.displayTitle) — \(session.stateHelp)")
             }
             if matchedPR == nil, project.isActiveWithoutPR(now: Date()) {
                 badge("no open PR", "arrow.triangle.pull", .purple)
@@ -517,8 +519,8 @@ struct PRRow: View {
             }
             Spacer()
             if let session = agents.session(for: pr), session.state != .inactive {
-                AgentStateBadge(state: session.state)
-                    .help("Agent: \(session.displayTitle) — \(session.state.help)")
+                AgentStateBadge(session: session)
+                    .help("Agent: \(session.displayTitle) — \(session.stateHelp)")
             }
             if pr.isMine, pr.needsAgent, canHandOff {
                 Button(action: sendToAgent) {

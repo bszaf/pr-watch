@@ -29,7 +29,7 @@ import Foundation
         // Every relation badge / tab-routing reason.
         var relations = Set<PRRelation>()
         prs.forEach { relations.formUnion($0.relations) }
-        #expect(relations == [.authored, .reviewDirect, .reviewTeam, .mentioned, .watched])
+        #expect(relations == [.authored, .reviewDirect, .reviewTeam, .mentioned, .watched, .planned])
 
         // Both providers (so `#123` and `!123` refs both render).
         #expect(Set(prs.map(\.provider)) == [.github, .gitlab])
@@ -60,6 +60,23 @@ import Foundation
         #expect(agents.contains { s in !s.prLinks.isEmpty && prs.contains { s.works(on: $0) } })
         #expect(agents.contains { s in s.prLinks.isEmpty && prs.contains { s.works(on: $0) } })
         #expect(agents.contains { $0.tty != nil } && agents.contains { $0.tty == nil })
+        // "Needs you" from a hook and "may need you" guessed from the transcript.
+        #expect(agents.contains { $0.state == .waiting && $0.exact && $0.waitingReason != nil })
+        #expect(agents.contains { $0.state == .waiting && !$0.exact })
+
+        // The plan renders every status, readiness, a closed PR, soft deps, and another repo's PR.
+        let plan = DemoData.plan
+        let live = Dictionary((prs + DemoData.plannedPRs).map { ("\($0.repo)#\($0.number)".lowercased(), PlanLive.open($0)) },
+                              uniquingKeysWith: { a, _ in a })
+            .merging(DemoData.planFinal.mapValues { $0 == "MERGED" ? PlanLive.merged : .closed }) { a, _ in a }
+        let items = resolvePlan(plan) { row in plan.ref(of: row).flatMap { live[$0.lowercased()] } }
+        #expect(Set(items.map(\.status)) == Set(PlanStatus.allCases))
+        #expect(Set(items.compactMap { $0.readiness?.key }) == ["merge", "met", "start", "blocked"])
+        #expect(items.contains { $0.closed })
+        #expect(plan.file.prs.contains { !($0.soft ?? []).isEmpty })
+        #expect(items.contains { $0.row.repo != nil && $0.pr != nil })
+        #expect(items.contains { $0.pr?.ciState?.isFailure == true } && items.contains { $0.row.next == true })
+        #expect(DemoData.plannedPRs.allSatisfy { $0.relations == [.planned] })
 
         // Worktree states: uncommitted changes, and a feature branch with no PR (with an agent in it).
         let projects = DemoData.projects

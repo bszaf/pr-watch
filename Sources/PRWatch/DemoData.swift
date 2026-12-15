@@ -57,7 +57,11 @@ enum DemoData {
     static var agentSessions: [AgentSession] {
         [
             agent("demo-waiting", "Adaptive polling for in-flight CI", "app", branch: altoBranch,
-                  repo: app, state: .waiting, minsAgo: 1, tty: "/dev/ttys004"),
+                  repo: app, state: .waiting, minsAgo: 1, tty: "/dev/ttys004",
+                  hook: "Claude needs your permission to use Bash"),
+            // Heuristic "may need you": no hook record, silent after a tool call.
+            agent("demo-maybe", "Docs: clarify demo mode", "webapp-docs", branch: "octocat/docs-demo",
+                  repo: "acme/webapp", state: .waiting, minsAgo: 2),
             agent("demo-idle", "Fix GitLab token refresh review comments", "app-token-refresh",
                   branch: "octocat/gitlab-token", repo: app, state: .idle, minsAgo: 4,
                   links: [PRLink(repo: app, number: 1479, url: "https://github.com/\(app)/pull/1479")]),
@@ -70,11 +74,65 @@ enum DemoData {
 
     private static func agent(_ id: String, _ title: String?, _ folder: String, branch: String,
                               repo: String, state: AgentState, minsAgo n: Int,
-                              links: [PRLink] = [], tty: String? = nil) -> AgentSession {
+                              links: [PRLink] = [], tty: String? = nil, hook: String? = nil) -> AgentSession {
         AgentSession(id: id, title: title, lastPrompt: "Address the review comments and push",
                      cwd: "\(home)/projects/\(folder)", branch: branch, repo: repo, prLinks: links,
-                     lastActivity: minsAgo(n), state: state, tty: tty)
+                     lastActivity: minsAgo(n), state: state, exact: hook != nil, waitingReason: hook, tty: tty)
     }
+
+    // MARK: - Project plan (every status, readiness, lane, dep kind and live state)
+
+    static var plan: ProjectPlan {
+        func row(_ id: String, _ label: String, _ title: String, lane: String, order: Double, deps: [String] = [],
+                 soft: [String]? = nil, pr: Int? = nil, repo: String? = nil, ticket: String? = nil,
+                 status: PlanStatus, note: String? = nil, scope: String? = nil, size: String? = nil,
+                 next: Bool? = nil) -> PlanRow {
+            PlanRow(id: id, label: label, title: title, lane: lane, order: order, deps: deps, soft: soft, pr: pr,
+                    repo: repo, ticket: ticket, status: status.rawValue, note: note, scope: scope, size: size, next: next)
+        }
+        return ProjectPlan(id: "demo/notifications.plan.json", file: PlanFile(
+            version: 1, title: "Notifications revamp", summary: "Demo plan · launch in lanes Core–UI",
+            repo: app, boardUrl: "https://claude.ai", linearWorkspace: "acme", branchPattern: nil,
+            requiredApprovals: 2, updatedAt: nil,
+            lanes: [PlanLane(id: "core", name: "Core"), PlanLane(id: "ui", name: "UI"),
+                    PlanLane(id: "infra", name: "Infra"), PlanLane(id: "post", name: "Post-launch")],
+            blocked: ["Grouping copy waits on Design."],
+            defaults: ["Decided: one flag for the whole revamp."],
+            prs: [
+                row("c1", "1", "Notification model", lane: "core", order: 1, pr: 1472, ticket: "ACME-101", status: .done),
+                row("c2", "2", "Spike: polling via webhooks", lane: "core", order: 2, deps: ["c1"], pr: 1470,
+                    ticket: "ACME-102", status: .review, note: "closed; replaced by 3"),
+                row("c3", "3", "Adaptive polling cadence", lane: "core", order: 3, deps: ["c1"], pr: 1481,
+                    ticket: "ACME-103", status: .review, note: "approved, CI green", scope: "Poll every 30s while CI runs.",
+                    size: "~250", next: true),
+                row("c4", "4", "Token refresh", lane: "core", order: 4, deps: ["c1"], pr: 1479, ticket: "ACME-104",
+                    status: .review, note: "CI red; reply to carol"),
+                row("u1", "5", "Grouping settings UI", lane: "ui", order: 1, deps: ["c3"], pr: 1490, ticket: "ACME-105",
+                    status: .waitingForReview, note: "ready once 3 merges"),
+                row("u2", "6", "Notification grouping", lane: "ui", order: 2, deps: ["c1"], soft: ["c4"], pr: 1483,
+                    ticket: "ACME-106", status: .draft),
+                row("u3", "7", "Grouping onboarding", lane: "ui", order: 3, deps: ["u1"], ticket: "ACME-107", status: .todo,
+                    note: "copy waits on Design"),
+                row("i1", "Cache", "Cache tier for digests", lane: "infra", order: 1, pr: 77, repo: "acme/infra",
+                    ticket: "ACME-108", status: .review),
+                row("p1", "Digest", "Daily digest email", lane: "post", order: 1, deps: ["c1"], ticket: "ACME-109",
+                    status: .todo, note: "after launch"),
+            ]))
+    }
+
+    /// Plan PRs outside the watched set: a draft of mine and someone else's infra PR.
+    static var plannedPRs: [PullRequest] {
+        [
+            pr(.github, app, 1490, "Grouping settings UI", head: "octocat/acme-105-grouping-ui", base: "main",
+               draft: true, ci: .success, decision: .reviewRequired, relations: [.planned],
+               additions: 180, deletions: 12, labels: [], comments: 0, updated: minsAgo(30)),
+            pr(.github, "acme/infra", 77, "Cache tier for digests", author: "frank", head: "frank/cache",
+               base: "main", ci: .pending, decision: .approved, approvers: ["erin"], relations: [.planned],
+               additions: 90, deletions: 4, labels: [], comments: 1, updated: hoursAgo(1)),
+        ]
+    }
+
+    static var planFinal: [String: String] { ["acme/app#1472": "MERGED", "acme/app#1470": "CLOSED"] }
 
     // MARK: - Curated PR set (spans Mine / Review / Others and every status combination)
 
@@ -85,7 +143,7 @@ enum DemoData {
             pr(.github, app, 1481, "Add adaptive polling cadence for in-flight CI",
                head: altoBranch, base: "main",
                ci: .success, decision: .approved, approvers: ["alice", "bob"],
-               relations: [.authored],
+               relations: [.authored, .planned],
                additions: 214, deletions: 37,
                labels: ["enhancement", "backend"], comments: 5, updated: minsAgo(6)),
 
@@ -110,7 +168,7 @@ enum DemoData {
                head: "octocat/notif-grouping", base: "main", draft: true,
                ci: .pending, decision: .reviewRequired,
                pendingReviewers: ["dave", "review-team"],
-               relations: [.authored],
+               relations: [.authored, .planned],
                additions: 12, deletions: 0, labels: ["do-not-merge"], comments: 0, updated: minsAgo(2)),
 
             // GitLab (ref renders as !123): CI error + merge conflict + approved.
