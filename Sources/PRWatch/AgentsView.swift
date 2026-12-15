@@ -20,6 +20,7 @@ struct AgentsView: View {
 
 struct AgentRow: View {
     let session: AgentSession
+    var reason: ReasonLine? = nil
     @Environment(PRStore.self) private var store
     @Environment(ProjectStore.self) private var projects
 
@@ -36,6 +37,7 @@ struct AgentRow: View {
                     Text(verbatim: subtitle)
                     Text("·")
                     Text(session.lastActivity, style: .relative)
+                    if let reason { Text("·"); reason }
                 }
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 if session.title != nil, let prompt = session.lastPrompt {

@@ -35,9 +35,11 @@ first launch macOS asks to allow notifications — **click Allow** (needed for c
 banners; otherwise it falls back to a non-clickable banner).
 
 You'll get:
-- a **window** with *Mine / Review / Others / Agents / Activity / Projects / Plans* tabs, and
-- a **menu-bar item** (a ✓ checklist icon + open-PR count; a ✋ hand while an AI agent may
-  need you) with a quick dropdown: a one-line summary of today, live agent sessions, and open PRs.
+- a **window** with a sidebar: *Needs me*, one entry per project plan, *Solo work*, *Reviews*,
+  *Agents* and *History*, and
+- a **menu-bar item** (a ✓ checklist icon + the number of things that need you now; a ✋ hand
+  while an AI agent may need you) with a quick dropdown: a one-line summary of today, what needs
+  you now and what is ready to move (with *All / Project / Solo / Reviews* lenses), and the agents.
 
 Daily use: just double-click **`PR Watch.app`** (or `open "PR Watch.app"`). To run it at
 login, toggle **Settings → Launch at login**. Re-running `./build.sh` rebuilds and relaunches.
@@ -99,12 +101,52 @@ rolling [`latest` release](https://github.com/bszaf/pr-watch/releases/tag/latest
 
 ## Window
 
-Tabs (segmented control in the titlebar):
+Everything is a **work item**: whatever exists of a plan row, a PR/MR, a local branch and the
+agent sessions on it. A PR joins its plan row by `owner/repo#n`, or by the ticket id in its title
+or branch (`feat(RVR-1): …`, `me/rvr-1-…`) when the row has no PR yet; a branch joins its PR by
+repo + head branch. Ticket ids count only for team keys that a plan row or a conventional-commit
+scope in a PR title uses, so `node-20` stays a branch name. Each item sits on one **desk** —
+*Project* (a row of one of my plans, or a PR carrying a plan's ticket, someone else's review
+included), *Solo* (my work outside any plan) or *Reviews* (other people's PRs) — and in one
+**tier**:
 
-- **Mine** — PRs/MRs you authored (matched against each provider's own viewer).
-- **Review** — review requested from you, directly or via a team you're on.
-- **Others** — PRs that @-mention you, plus PRs you individually watch.
-- **Agents** — your Claude Code sessions from the last 24 hours, read-only from their
+- **Needs you now** — an agent waiting for you; a review requested from you or your team; my PR
+  with failing CI, a merge conflict, changes requested, or threads awaiting my reply.
+- **Agents working** — an agent is running on it (it takes my PR's problems off *Needs you now*).
+- **Ready to move** — my PR approved with green CI; a plan row ready to merge, that can go to
+  master (deps merged, PR open) or can start (deps merged, no PR); a branch without a PR.
+- **Waiting on others** — everything else open: in review, CI running, blocked rows, mentions.
+
+The sidebar (selection is remembered per window; **Go** menu: ⌘1 Needs me, ⌘3 first project,
+⌘4 Solo work, ⌘5 Reviews, ⌘6 Control center, ⌘7 Activity):
+
+- **Needs me** — the tiers, each row saying why it is there (*CI failed*, *Agent needs you: …*,
+  *Review requested*, *Can go to master*…). **By desk** groups a tier by project, Solo and
+  Reviews — *Needs you now* shows everything, the other tiers three rows per desk with *Show N
+  more*; a desk heading opens that desk. **All** is one list in which the desks take turns, so the
+  first screen holds every kind of work; an agent waiting on you leads its desk. The subtitle
+  counts what needs you now, what is ready to move, and what merged today.
+- **Projects** — one entry per plan (see *Project plans*); its count is what needs you now in it.
+  **Next up** lists the rows by readiness: *Ready to merge* (deps merged, approved, CI green),
+  *Can go to master* (deps merged, PR open), *Can start* (deps merged, no PR yet), *Blocked*
+  (waits on an unmerged dep), *Merged*, plus *Not in the plan* (PRs carrying one of its tickets
+  that no row points at). **Map** draws lanes × dependency depth with arrows, like the PR map
+  board; hover a card to trace what it needs and unblocks, click it for scope and reviewers; zoom
+  with ⌘−/⌘+/⌘0, pinch, or *Fit*. **All rows** is every row in file order. Status chips on top
+  filter all three. The toolbar opens the board and reveals the plan file; a file that fails to
+  load shows as a warning row.
+- **Solo work → PRs and tasks** — my PRs/MRs (matched against each provider's own viewer) outside
+  every plan.
+- **Solo work → Branches without a PR** — local git projects/worktrees found under your
+  configurable scan folders (Settings → Projects), rescanned every minute: feature branches with
+  recent (7 days) or uncommitted work and no open PR, then the other local projects. Each shows
+  branch, origin repo, last commit, uncommitted changes and the agent working in it; a branch
+  without a PR can be handed to an agent ("finish the work and open a PR").
+- **Reviews → Requested from me** — review requested from you, directly or via a team you're on,
+  on PRs outside your plans.
+- **Reviews → Mentions and watched** — PRs that @-mention you, plus PRs you individually watch;
+  add or remove watched PRs in the form on top.
+- **Agents → Control center** — your Claude Code sessions from the last 24 hours, read-only from their
   transcripts in `~/.claude/projects` (no API calls; works without the hooks). Each shows its
   title, folder, branch, and state: **Working**, **May need you** (no output for 15s+ after a
   tool call — usually a permission prompt, sometimes a long command; never shown when
@@ -121,24 +163,12 @@ Tabs (segmented control in the titlebar):
   its folder. Banners fire when an agent finishes
   or may need you. The transcript format is Claude Code's internal one, so states are a
   best-effort heuristic.
-- **Activity** — a **Today** strip on top (my PRs merged/closed today, my open PRs with red
+- **History → Activity** — a **Today** strip on top (my PRs merged/closed today, my open PRs with red
   CI / in review / approved, agents working / needing you), then a persisted history of
   every change (CI, reviews, conflicts, merged, closed) with
   timestamps (CI/conflict events when detected, review/comment events at the PR's update time); click a row to open the PR. Stored as a versioned, human-readable JSON file
   at `~/Library/Application Support/PRWatch/activity.json` (`{"version": 1, "events": […]}`)
-  so the format can evolve without breaking old data.
-- **Projects** — local git projects/worktrees found under your configurable scan folders
-  (Settings → Projects), rescanned every minute. Each shows branch, origin repo, last commit,
-  uncommitted changes, the agent working in it, and **no open PR** for a feature branch
-  with recent (7 days) or uncommitted work but no open PR. Such a row can hand the branch
-  to an agent ("finish the work and open a PR").
-
-- **Plans** — multi-PR projects from `*.plan.json` files (see *Project plans*), as a **Map**
-  (lanes × dependency depth with arrows, like the PR map board; hover a card to trace what it
-  needs and unblocks, click it for scope and reviewers; zoom with ⌘−/⌘+/⌘0, pinch, or *Fit*) or a
-  **List** grouped by readiness: *Ready to merge* (deps merged, approved, CI green), *Can go to
-  master* (deps merged, PR open), *Can start* (deps merged, no PR yet), *Blocked* (waits on an
-  unmerged dep), *Merged*. Status chips on top filter both views.
+  so the format can evolve without breaking old data. *Clear activity* is in the toolbar.
 
 **Expandable PR rows** — click a PR to reveal details: failing checks (GitHub; summary on
 hover, a link to their run, and an eye button to ignore the check in that repo or undo it),
@@ -155,11 +185,17 @@ could answer a permission prompt. Without a running session, a new agent starts 
 worktree via the configurable agent command (`claude {prompt}`).
 
 **PR ↔ project correlation** — matched on `owner/repo` + head branch. A PR with a local
-worktree shows a terminal chip (opens the worktree); a Projects row shows a chip back to its
-open PR.
+worktree shows a terminal chip (opens the worktree); a local project's row shows a chip back to
+its open PR.
 
-A bottom **status bar** shows the live poll countdown + refresh; the titlebar also holds the
-**Watched PRs** popover (individually-watched PRs) and **Settings**.
+The bottom of the sidebar shows the live poll countdown + refresh (or the rate-limit notice); the
+toolbar holds **Settings**.
+
+**Menu bar** — the dropdown lists the same work items: *Needs you* and *Ready* in Needs me's
+order, narrowed by the *All / Project / Solo / Reviews* lens chips (each with its needs-you
+count; the last one is remembered), then one line for the agents that opens the control center.
+Clicking a row switches to a waiting agent's terminal, else opens the PR, the project, or the
+branch's terminal.
 
 ## Project plans
 
@@ -230,7 +266,7 @@ Native tabbed preferences:
   send CI notifications; it still blocks merging if required. Add one by repo + check name,
   with suggestions from checks seen failing, or straight from an expanded PR.
 
-Individually-watched PRs live in the main window's **Watched PRs** popover.
+Individually-watched PRs live in the window under **Reviews → Mentions and watched**.
 
 ## Layout
 
@@ -238,23 +274,25 @@ Individually-watched PRs live in the main window's **Watched PRs** popover.
 Package.swift              executable target, macOS 14, Swift 5 language mode
 Sources/PRWatch/
   PRWatchApp.swift         @main: WindowGroup + MenuBarExtra + Settings; UN click handling
-  ContentView.swift        window: titlebar tabs, expandable PR rows, Projects, status footer
-  MenuBarView.swift        menu-bar dropdown: compact list + refresh/window/settings/quit
+  ContentView.swift        window: sidebar, expandable PR rows, local projects, Activity, sidebar footer
+  WorkItems.swift          work items: the join of PRs, plan rows, branches and sessions; desks, tiers, order
+  NeedsMeView.swift        Needs me, the work-item row, the Go menu
+  MenuBarView.swift        menu-bar dropdown: needs-you/ready queue with lenses + refresh/window/settings/quit
   SettingsView.swift       tabbed prefs: General / Sources / Projects / Agents / Notifications / Checks
   PRStore.swift            @Observable @MainActor: concurrent multi-provider fetch + diff→notify
   Provider.swift           Provider enum, token source, per-provider status model
   GitHubClient.swift       GitHub token resolution + two-phase GraphQL (light list + targeted
                            review-thread fetch, with a per-PR review-thread cache)
   GitLabClient.swift       GitLab token resolution + GraphQL (currentUser MRs) → shared model
-  LocalProjects.swift      local git-project scanner + store (Projects tab, PR correlation)
+  LocalProjects.swift      local git-project scanner + store (branches, PR correlation)
   AgentSessions.swift      Claude Code transcript parsing, state heuristic, incremental scanner
   AgentStore.swift         @Observable live agent sessions + state-change notifications
-  AgentsView.swift         Agents tab, agent state icon/badge
+  AgentsView.swift         control center, agent state icon/badge
   AgentHandoff.swift       Send to agent: prompt from PR state, handoff plan, delivery
   AgentHooks.swift         hook install/uninstall, hook state → agent state, session context export
   ProjectPlan.swift        plan file model, live status, readiness, map layout, new-PR rows, live.json
   PlanStore.swift          @Observable plans from the plan folder; live.json, auto-add, plan banners
-  PlansView.swift          Plans tab: readiness list and zoomable dependency map
+  PlansView.swift          a project: readiness list, zoomable dependency map, all rows
   DailyProgress.swift      Today's tally (Activity strip, menu-bar summary)
   TerminalLauncher.swift   open a project in iTerm2 / Terminal / a custom command
   NotificationRules.swift  pure transition→activity/notification logic (unit-tested)
@@ -266,7 +304,7 @@ Sources/PRWatch/
   LaunchAgent.swift        install/remove launchd LaunchAgent
 Sources/HookKit/           shared with the helper: hook record, paths, the handler itself
 Sources/PRWatchHook/       `pr-watch-hook` executable (Foundation only, bundled in Contents/Helpers)
-Tests/PRWatchTests/        Swift Testing suites (rules, mergeable dedupe, PR parsing, agent sessions, plans, hooks)
+Tests/PRWatchTests/        Swift Testing suites (rules, mergeable dedupe, PR parsing, agent sessions, plans, hooks, work items)
 build.sh / test.sh
 scripts/toolchain.sh       CLT workarounds sourced by both (SDK pin, swift-testing plugin path)
 ```

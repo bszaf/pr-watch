@@ -1,85 +1,53 @@
 import SwiftUI
 
-/// Project plans: a readiness list and the lane × dependency-depth map of the PR map board.
+/// One project plan: a readiness list, the lane × dependency-depth map of the PR map board, and
+/// all its rows.
 struct PlansView: View {
+    let plan: ProjectPlan
+    var extra: [PullRequest] = []   // PRs carrying a ticket of the plan without being one of its rows
     @Environment(PlanStore.self) private var plans
-    @AppStorage("planSelected") private var selectedPlan = ""
-    @AppStorage("planMode") private var mode = Mode.map
+    @AppStorage("planMode") private var mode = Mode.next
     @State private var filter: Filter?
     @State private var selected: String?
 
     enum Mode: String, CaseIterable, Identifiable {
-        case list = "List", map = "Map"
+        case next = "Next up", map = "Map", rows = "All rows"
         var id: String { rawValue }
     }
 
     enum Filter: Hashable { case status(PlanStatus), readiness(String) }
 
-    private var plan: ProjectPlan? { plans.plans.first { $0.id == selectedPlan } ?? plans.plans.first }
-
     var body: some View {
+        let items = plans.items(plan)
         VStack(spacing: 0) {
-            ForEach(plans.errors.sorted(by: { $0.key < $1.key }), id: \.key) { name, error in
-                Label("\(name): \(error)", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(.orange)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12).padding(.vertical, 4)
-            }
-            if let plan {
-                let items = plans.items(plan)
-                header(plan, items)
-                Divider()
-                switch mode {
-                case .list: PlanListView(plan: plan, items: items, filter: filter)
-                case .map: PlanMapView(plan: plan, items: items, filter: filter, selected: $selected)
-                }
-            } else {
-                ContentUnavailableView {
-                    Label("No project plans", systemImage: "point.3.connected.trianglepath.dotted")
-                } description: {
-                    Text("Plans are `*.plan.json` files in \(plans.settings.planFolder). The pr-map skill writes one per project.")
-                } actions: {
-                    Button("Open folder") {
-                        try? FileManager.default.createDirectory(atPath: plans.folder, withIntermediateDirectories: true)
-                        NSWorkspace.shared.open(URL(fileURLWithPath: plans.folder))
-                    }
-                }
+            PlanErrors(only: (plan.id as NSString).lastPathComponent)
+            chips(items).padding(.horizontal, 12).padding(.vertical, 8)
+            Divider()
+            switch mode {
+            case .next: PlanListView(plan: plan, items: items, filter: filter, extra: extra)
+            case .map: PlanMapView(plan: plan, items: items, filter: filter, selected: $selected)
+            case .rows: PlanRowsView(plan: plan, items: items, filter: filter)
             }
         }
-        .onChange(of: selectedPlan) { selected = nil; filter = nil }
-    }
-
-    private func header(_ plan: ProjectPlan, _ items: [PlanItem]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                if plans.plans.count > 1 {
-                    Picker("Plan", selection: Binding(get: { plan.id }, set: { selectedPlan = $0 })) {
-                        ForEach(plans.plans) { Text($0.title).tag($0.id) }
-                    }
-                    .labelsHidden().fixedSize()
-                } else {
-                    Text(plan.title).font(.headline)
+        .navigationTitle(plan.title)
+        .navigationSubtitle(plan.file.summary ?? "")
+        .toolbar {
+            ToolbarItemGroup {
+                Picker("View", selection: $mode) {
+                    ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
                 }
-                if let summary = plan.file.summary {
-                    Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer()
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
                 if let url = plan.file.boardUrl.flatMap(URL.init(string:)) {
                     Button { NSWorkspace.shared.open(url) } label: { Label("Board", systemImage: "safari") }
                         .help("Open the PR map board")
                 }
                 Button { NSWorkspace.shared.selectFile(plan.id, inFileViewerRootedAtPath: "") } label: {
-                    Image(systemName: "doc.text")
+                    Label("Reveal plan file", systemImage: "doc.text")
                 }
                 .help("Reveal the plan file in Finder")
-                Picker("View", selection: $mode) {
-                    ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
             }
-            chips(items)
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .onChange(of: plan.id) { selected = nil; filter = nil }
     }
 
     private func chips(_ items: [PlanItem]) -> some View {
@@ -118,6 +86,45 @@ struct PlansView: View {
     }
 }
 
+/// Plan files that failed to load: `only` that file's error, plus those of files with no loaded
+/// copy to show instead; all of them when `only` is nil.
+struct PlanErrors: View {
+    var only: String? = nil
+    @Environment(PlanStore.self) private var plans
+
+    var body: some View {
+        let loaded = Set(plans.plans.map { ($0.id as NSString).lastPathComponent })
+        let shown = plans.errors.filter { only == nil || $0.key == only || !loaded.contains($0.key) }
+        ForEach(shown.sorted(by: { $0.key < $1.key }), id: \.key) { name, error in
+            Label("\(name): \(error)", systemImage: "exclamationmark.triangle.fill")
+                .font(.caption).foregroundStyle(.orange)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12).padding(.vertical, 4)
+        }
+    }
+}
+
+struct NoPlansView: View {
+    @Environment(PlanStore.self) private var plans
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PlanErrors()
+            ContentUnavailableView {
+                Label("No project plans", systemImage: "point.3.connected.trianglepath.dotted")
+            } description: {
+                Text("Plans are `*.plan.json` files in \(plans.settings.planFolder). The pr-map skill writes one per project.")
+            } actions: {
+                Button("Open folder") {
+                    try? FileManager.default.createDirectory(atPath: plans.folder, withIntermediateDirectories: true)
+                    NSWorkspace.shared.open(URL(fileURLWithPath: plans.folder))
+                }
+            }
+        }
+        .navigationTitle("Projects")
+    }
+}
+
 extension PlansView.Filter {
     func matches(_ item: PlanItem) -> Bool {
         switch self {
@@ -146,6 +153,7 @@ struct PlanListView: View {
     let plan: ProjectPlan
     let items: [PlanItem]
     let filter: PlansView.Filter?
+    var extra: [PullRequest] = []
     @State private var expanded: Set<String> = []
     @State private var showMerged = false
 
@@ -157,6 +165,15 @@ struct PlanListView: View {
                 section("Can go to master", "arrow.up.forward.circle", .green, shown.filter { $0.readiness == .met })
                 section("Can start", "play.circle", .green, shown.filter { $0.readiness == .start })
                 section("Blocked", "lock.fill", .secondary, shown.filter { $0.readiness?.key == "blocked" })
+                if !extra.isEmpty {
+                    sectionTitle("Not in the plan", "questionmark.circle", .orange, extra.count)
+                        .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 2)
+                        .help("PRs carrying a ticket of this plan that no row points at")
+                    ForEach(extra) { pr in
+                        PRRow(pr: pr).padding(.horizontal, 12)
+                        Divider().padding(.leading, 12)
+                    }
+                }
                 let merged = shown.filter { $0.readiness == nil }
                 if !merged.isEmpty {
                     DisclosureGroup(isExpanded: $showMerged) {
@@ -219,12 +236,38 @@ struct PlanListView: View {
     }
 }
 
+/// Every row of the plan in file order.
+struct PlanRowsView: View {
+    let plan: ProjectPlan
+    let items: [PlanItem]
+    let filter: PlansView.Filter?
+    @State private var expanded: Set<String> = []
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(items.filter { filter?.matches($0) ?? true }) { item in
+                    PlanItemRow(plan: plan, item: item, items: items, expanded: expanded.contains(item.id)) {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            if expanded.contains(item.id) { expanded.remove(item.id) } else { expanded.insert(item.id) }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    Divider().padding(.leading, 12)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+}
+
 struct PlanItemRow: View {
     let plan: ProjectPlan
     let item: PlanItem
     let items: [PlanItem]
     let expanded: Bool
     let toggle: () -> Void
+    var reason: ReasonLine? = nil
     @Environment(AgentStore.self) private var agents
 
     var body: some View {
@@ -239,6 +282,7 @@ struct PlanItemRow: View {
                         Text(item.row.title ?? "").lineLimit(1)
                     }
                     PlanBadges(plan: plan, item: item, items: items)
+                    if let reason { reason.font(.caption) }
                     if let note = item.row.note, item.status != .done {
                         Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(expanded ? nil : 1)
                     }

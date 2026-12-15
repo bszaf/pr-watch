@@ -8,7 +8,7 @@ import Foundation
 /// activity kind, metadata row, …) update these fixtures so demo mode stays complete.
 /// See AGENTS.md.
 enum DemoData {
-    // Synthetic "signed-in user"; PRs are routed to tabs by their `relations`, not by author.
+    // Synthetic "signed-in user"; PRs are routed to desks by their `relations`, not by author.
     static let viewer = "octocat"
 
     static var viewerLogins: [Provider: String] {
@@ -37,6 +37,10 @@ enum DemoData {
             LocalProject(id: "\(home)/projects/webapp-sdk", name: "webapp-sdk",
                          path: "\(home)/projects/webapp-sdk", branch: "octocat/analytics-sdk",
                          repo: "acme/webapp", changedFiles: 7, lastCommit: hoursAgo(2), defaultBranch: "main"),
+            // A branch without a PR and no agent on it: ready to move.
+            LocalProject(id: "\(home)/projects/app-notes", name: "app-notes",
+                         path: "\(home)/projects/app-notes", branch: "octocat/release-notes", repo: app,
+                         changedFiles: 2, lastCommit: hoursAgo(3), defaultBranch: "main"),
             LocalProject(id: "\(home)/projects/webapp", name: "webapp",
                          path: "\(home)/projects/webapp", branch: "main", repo: "acme/webapp"),
             LocalProject(id: "\(home)/projects/infra", name: "infra",
@@ -69,6 +73,13 @@ enum DemoData {
                   branch: "octocat/analytics-sdk", repo: "acme/webapp", state: .working, minsAgo: 0),
             agent("demo-inactive", nil, "infra", branch: "release/2.0", repo: "acme/infra",
                   state: .inactive, minsAgo: 95),
+            // Working on a plan row's PR, on a PR I was mentioned on, and on nothing the app tracks.
+            agent("demo-grouping", "Group notifications by PR", "app-grouping", branch: "octocat/notif-grouping",
+                  repo: app, state: .working, minsAgo: 0),
+            agent("demo-review", "Summarise the analytics SDK migration", "webapp-review",
+                  branch: "judy/analytics-sdk", repo: "acme/webapp", state: .working, minsAgo: 3),
+            agent("demo-designer", "UX proposals, round 2", "design-notes", branch: "main", repo: "acme/docs",
+                  state: .working, minsAgo: 1),
         ]
     }
 
@@ -113,6 +124,8 @@ enum DemoData {
                     ticket: "ACME-106", status: .draft),
                 row("u3", "7", "Grouping onboarding", lane: "ui", order: 3, deps: ["u1"], ticket: "ACME-107", status: .todo,
                     note: "copy waits on Design"),
+                // No PR in the plan; bob's PR carries its ticket, so his review request lists here.
+                row("u4", "8", "Digest preview", lane: "ui", order: 4, ticket: "ACME-110", status: .todo),
                 row("i1", "Cache", "Cache tier for digests", lane: "infra", order: 1, pr: 77, repo: "acme/infra",
                     ticket: "ACME-108", status: .review),
                 row("p1", "Digest", "Daily digest email", lane: "post", order: 1, deps: ["c1"], ticket: "ACME-109",
@@ -134,7 +147,7 @@ enum DemoData {
 
     static var planFinal: [String: String] { ["acme/app#1472": "MERGED", "acme/app#1470": "CLOSED"] }
 
-    // MARK: - Curated PR set (spans Mine / Review / Others and every status combination)
+    // MARK: - Curated PR set (spans every desk and status combination)
 
     private static var curated: [PullRequest] {
         [
@@ -185,6 +198,13 @@ enum DemoData {
                relations: [.authored],
                additions: 40, deletions: 2, labels: [], comments: 0, updated: hoursAgo(5)),
 
+            // Second PR for row 4's ticket: in the project, but not one of its rows.
+            pr(.github, app, 1492, "feat(ACME-104): retry token refresh on 401",
+               head: "octocat/acme-104-retry", base: "main",
+               ci: .success, decision: .reviewRequired, pendingReviewers: ["carol"],
+               relations: [.authored],
+               additions: 34, deletions: 5, labels: [], comments: 0, updated: minsAgo(50)),
+
             // CI expected (queued, not yet started) → yellow clock.
             pr(.gitlab, "acme/infra", 58, "Add Terraform module for cache tier",
                head: "octocat/cache-tier", base: "main",
@@ -203,6 +223,13 @@ enum DemoData {
                additions: 540, deletions: 22, labels: ["feature"], comments: 8, updated: minsAgo(25),
                commentedReviewers: ["heidi"], unresolvedThreads: 2),
 
+            // Review requested on a PR carrying a plan ticket → listed under the project.
+            pr(.github, app, 1495, "feat(ACME-110): [8] Digest preview",
+               author: "bob", head: "bob/digest-preview", base: "main",
+               ci: .success, decision: .reviewRequired, pendingReviewers: [viewer],
+               relations: [.reviewDirect],
+               additions: 140, deletions: 8, labels: [], comments: 1, updated: minsAgo(15)),
+
             // Review requested via a team I'm on ("review: team"); CI running.
             pr(.gitlab, "acme/infra", 61, "Rotate staging credentials",
                author: "ivan", head: "ivan/rotate-creds", base: "main",
@@ -210,7 +237,7 @@ enum DemoData {
                relations: [.reviewTeam],
                additions: 15, deletions: 15, labels: ["security"], comments: 2, updated: minsAgo(9)),
 
-            // ── Others (mentioned / watched) ───────────────────────────────────────
+            // ── Mentions and watched ───────────────────────────────────────────────
             // I was @-mentioned ("mentioned"): approved + green.
             pr(.github, "acme/webapp", 91, "Migrate analytics to new SDK",
                author: "judy", head: "judy/analytics-sdk", base: "develop",

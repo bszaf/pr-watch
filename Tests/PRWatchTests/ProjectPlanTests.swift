@@ -209,7 +209,7 @@ private func plan(_ rows: [PlanRow], lanes: [String] = ["a", "b"], pattern: Stri
 
 @Suite struct PlanFetchDecodingTests {
     // `q<N>` blocks are plan PRs, `c<N>` watched ones; routing them wrong would make every plan
-    // PR a watched PR in the Others tab.
+    // PR a watched PR under Mentions and watched.
     @Test func planBlocksAreSeparatedFromWatchedOnes() throws {
         let json = #"""
         {"data":{"viewer":{"login":"me"},

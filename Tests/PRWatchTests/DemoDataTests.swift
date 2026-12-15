@@ -89,10 +89,28 @@ import Foundation
         #expect(dailyProgress(activity: DemoData.activity, prs: prs, agents: agents, now: mergedAt).merged > 0)
         #expect(prs.contains { $0.isMine && $0.needsAgent })
 
-        // At least one PR routes to each of Mine / Review / Others.
-        #expect(prs.contains { $0.isMine })
-        #expect(prs.contains { $0.isReview && !$0.isMine })
-        #expect(prs.contains { !$0.isMine && !$0.isReview })
+        // Every desk × tier; a review is never mine to move, so it is never ready to move.
+        let work = workItems(prs: prs, plans: [(plan: plan, items: items)], worktrees: projects, sessions: agents, now: Date())
+        let combos = Set(work.map { "\($0.desk)/\($0.tier)" })
+        for desk in Desk.allCases {
+            for tier in AttentionTier.allCases where !(desk == .review && tier == .ready) {
+                #expect(combos.contains("\(desk)/\(tier)"))
+            }
+        }
+        // Each row kind Needs me renders: PR, plan row, branch, agent alone.
+        #expect(work.contains { $0.pr != nil })
+        #expect(work.contains { $0.pr == nil && $0.planItem != nil })
+        #expect(work.contains { $0.pr == nil && $0.planItem == nil && $0.worktree != nil })
+        #expect(work.contains { $0.pr == nil && $0.planItem == nil && $0.worktree == nil })
+        // A review joined to a plan row by ticket, and a PR in the project beside its rows.
+        #expect(work.contains { $0.desk == .project && $0.planItem != nil && $0.pr?.isReview == true })
+        #expect(work.contains { $0.desk == .project && $0.planItem == nil && $0.pr != nil })
+        // Every sidebar list has rows: PRs and tasks, Branches without a PR, Requested from me,
+        // Mentions and watched.
+        #expect(work.contains { $0.desk == .solo && $0.pr != nil })
+        #expect(work.contains { $0.desk == .solo && $0.pr == nil && $0.worktree != nil })
+        #expect(work.contains { $0.desk == .review && $0.pr?.isReview == true })
+        #expect(work.contains { $0.desk == .review && $0.pr?.isReview == false })
     }
 
     /// Demo mode populates the stores locally (no network) and the demo worktree

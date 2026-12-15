@@ -1,73 +1,192 @@
 import SwiftUI
 
+/// A sidebar entry. `rawValue` is what `@SceneStorage` and the Go menu store.
+enum SidebarItem: Hashable {
+    case needsMe, project(String), soloPRs, soloBranches, reviewsRequested, reviewsOther, agents, activity
+
+    init?(rawValue: String) {
+        switch rawValue {
+        case "needsMe": self = .needsMe
+        case "soloPRs": self = .soloPRs
+        case "soloBranches": self = .soloBranches
+        case "reviewsRequested": self = .reviewsRequested
+        case "reviewsOther": self = .reviewsOther
+        case "agents": self = .agents
+        case "activity": self = .activity
+        case let s where s.hasPrefix("project:"): self = .project(String(s.dropFirst(8)))
+        default: return nil
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .needsMe: "needsMe"
+        case .project(let id): "project:" + id
+        case .soloPRs: "soloPRs"
+        case .soloBranches: "soloBranches"
+        case .reviewsRequested: "reviewsRequested"
+        case .reviewsOther: "reviewsOther"
+        case .agents: "agents"
+        case .activity: "activity"
+        }
+    }
+}
+
+struct SidebarSelectionKey: FocusedValueKey { typealias Value = Binding<String> }
+
+extension FocusedValues {
+    var sidebarSelection: Binding<String>? {
+        get { self[SidebarSelectionKey.self] }
+        set { self[SidebarSelectionKey.self] = newValue }
+    }
+}
+
 struct ContentView: View {
     @Environment(PRStore.self) private var store
     @Environment(ProjectStore.self) private var projects
     @Environment(AgentStore.self) private var agents
+    @Environment(PlanStore.self) private var plans
     @Environment(\.openSettings) private var openSettings
-    @State private var tab: Tab = .mine
-    @State private var showFilters = false
+    @SceneStorage("sidebar") private var sidebar = SidebarItem.needsMe.rawValue
+    /// Set by the menu-bar dropdown to open the window on an entry.
+    @AppStorage("sidebarRequest") private var request = ""
 
-    enum Tab: String, CaseIterable, Identifiable {
-        case mine = "Mine"
-        case review = "Review"
-        case others = "Others"
-        case agents = "Agents"
-        case activity = "Activity"
-        case projects = "Projects"
-        case plans = "Plans"
-        var id: String { rawValue }
+    private var selection: Binding<SidebarItem?> {
+        Binding(get: { SidebarItem(rawValue: sidebar) }, set: { if let item = $0 { sidebar = item.rawValue } })
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                // Empty states size to their content; without this the footer floats mid-window.
-                tabContent.frame(maxWidth: .infinity, maxHeight: .infinity)
-                Divider()
-                footer
-            }
-            .navigationTitle("PR Watch")
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 14) {
-                        tabGroup([.mine, .review, .others])   // pull requests
-                        tabGroup([.agents, .activity, .projects, .plans])   // views
-                    }
+        let items = WorkBoard.items(store, plans, projects, agents)
+        NavigationSplitView {
+            sidebarList(items)
+                .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 320)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    VStack(spacing: 0) { Divider(); footer }
                 }
-                ToolbarItemGroup(placement: .primaryAction) {
-                    if tab == .activity && !store.activity.isEmpty {
+        } detail: {
+            // Empty states size to their content; without this the detail column collapses.
+            detail(items).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { openSettings() } label: {
+                    Label("Settings", systemImage: "gearshape")
+                }
+                .help("Settings")
+            }
+        }
+        .focusedSceneValue(\.sidebarSelection, $sidebar)
+        .onAppear(perform: takeRequest)
+        .onChange(of: request) { takeRequest() }
+        .onChange(of: plans.plans.map(\.id), initial: true) { _, ids in
+            if case .project(let id)? = SidebarItem(rawValue: sidebar), !ids.contains(id) {
+                sidebar = SidebarItem.project(ids.first ?? "").rawValue
+            }
+        }
+    }
+
+    private func takeRequest() {
+        guard !request.isEmpty else { return }
+        sidebar = request
+        request = ""
+    }
+
+    private func sidebarList(_ items: [WorkItem]) -> some View {
+        let now = items.filter { $0.tier == .now }
+        return List(selection: selection) {
+            entry(.needsMe, "Needs me", "tray.full", count: now.count)
+            Section("Projects") {
+                if plans.plans.isEmpty {
+                    entry(.project(""), "Add a plan", "plus.circle", count: 0)
+                }
+                ForEach(plans.plans) { plan in
+                    let broken = plans.errors[(plan.id as NSString).lastPathComponent] != nil
+                    entry(.project(plan.id), plan.title,
+                          broken ? "exclamationmark.triangle.fill" : "point.3.connected.trianglepath.dotted",
+                          count: now.filter { $0.plan?.id == plan.id }.count)
+                }
+            }
+            Section("Solo work") {
+                entry(.soloPRs, "PRs and tasks", "arrow.triangle.pull", count: soloPRs(items).count)
+                entry(.soloBranches, "Branches without a PR", "arrow.triangle.branch", count: branches(items).count)
+            }
+            Section("Reviews") {
+                entry(.reviewsRequested, "Requested from me", "eye", count: reviews(items, requested: true).count)
+                entry(.reviewsOther, "Mentions and watched", "at", count: reviews(items, requested: false).count)
+            }
+            Section("Agents") {
+                entry(.agents, "Control center", "sparkles", count: agents.sessions.filter { $0.state == .waiting }.count)
+            }
+            Section("History") {
+                entry(.activity, "Activity", "clock.arrow.circlepath", count: 0)
+            }
+        }
+        .listStyle(.sidebar)
+    }
+
+    private func entry(_ item: SidebarItem, _ title: String, _ symbol: String, count: Int) -> some View {
+        Label(title, systemImage: symbol).badge(count).tag(item)
+    }
+
+    private func soloPRs(_ items: [WorkItem]) -> [PullRequest] {
+        items.filter { $0.desk == .solo }.compactMap(\.pr)
+    }
+
+    private func branches(_ items: [WorkItem]) -> [LocalProject] {
+        items.filter { $0.desk == .solo && $0.pr == nil }.compactMap(\.worktree)
+    }
+
+    private func reviews(_ items: [WorkItem], requested: Bool) -> [PullRequest] {
+        items.filter { $0.desk == .review }.compactMap(\.pr).filter { $0.isReview == requested }
+    }
+
+    @ViewBuilder private func detail(_ items: [WorkItem]) -> some View {
+        switch SidebarItem(rawValue: sidebar) ?? .needsMe {
+        case .needsMe:
+            NeedsMeView(items: items) { sidebar = $0.rawValue }
+        case .project(let id):
+            if let plan = plans.plans.first(where: { $0.id == id }) {
+                PlansView(plan: plan, extra: items.filter { $0.plan?.id == id && $0.planItem == nil }.compactMap(\.pr))
+            } else {
+                NoPlansView()
+            }
+        case .soloPRs:
+            prList(soloPRs(items), emptyLabel: "No PRs outside your plans")
+                .navigationTitle("PRs and tasks")
+        case .soloBranches:
+            ProjectsView(withoutPR: branches(items))
+                .navigationTitle("Branches without a PR")
+        case .reviewsRequested:
+            prList(reviews(items, requested: true), emptyLabel: "Nothing awaiting your review")
+                .navigationTitle("Requested from me")
+        case .reviewsOther:
+            VStack(spacing: 0) {
+                WatchedPRsForm()
+                Divider()
+                prList(reviews(items, requested: false), emptyLabel: "No mentions or watched PRs")
+            }
+            .navigationTitle("Mentions and watched")
+        case .agents:
+            AgentsView().navigationTitle("Control center")
+        case .activity:
+            ActivityView()
+                .navigationTitle("Activity")
+                .toolbar {
+                    if !store.activity.isEmpty {
                         Button { store.clearActivity() } label: {
                             Label("Clear activity", systemImage: "trash")
                         }
                         .help("Clear the activity history")
                     }
-                    filterButton
-                    Button { openSettings() } label: {
-                        Label("Settings", systemImage: "gearshape")
-                    }
-                    .help("Settings")
                 }
-            }
         }
     }
 
-    /// A segmented control over a subset of tabs. The two groups share `tab`, so selecting
-    /// in one clears the other's highlight — visually grouping PR tabs apart from views.
-    private func tabGroup(_ tabs: [Tab]) -> some View {
-        Picker("View", selection: $tab) {
-            ForEach(tabs) { Text($0.rawValue).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .fixedSize()
-    }
-
-    /// Bottom status bar: poll countdown + refresh, kept out of the titlebar.
+    /// Poll countdown + refresh, under the sidebar.
     private var footer: some View {
         HStack(spacing: 10) {
-            Spacer()
             countdown
+            Spacer()
             Button {
                 Task { await store.refresh() }
                 Task { await projects.scan() }
@@ -80,25 +199,6 @@ struct ContentView: View {
             .help("Refresh now")
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
-        .background(.bar)
-    }
-
-    @ViewBuilder private var tabContent: some View {
-        switch tab {
-        case .mine:
-            prList(store.pullRequests.filter { $0.isMine }, emptyLabel: "No PRs of yours")
-        case .review:
-            prList(store.pullRequests.filter { $0.isReview && !$0.isMine },
-                   emptyLabel: "Nothing awaiting your review")
-        case .others:
-            // Mentioned / watched — the "someone pinged me" bucket, excluding mine & review.
-            prList(store.pullRequests.filter { !$0.isMine && !$0.isReview },
-                   emptyLabel: "No mentions or watched PRs")
-        case .agents: AgentsView()
-        case .activity: ActivityView()
-        case .projects: ProjectsView()
-        case .plans: PlansView()
-        }
     }
 
     @ViewBuilder private func prList(_ prs: [PullRequest], emptyLabel: String) -> some View {
@@ -142,29 +242,12 @@ struct ContentView: View {
             }
         }
         .font(.caption).foregroundStyle(.secondary)
-        .padding(.leading, 8)
         .help("Time until the next automatic refresh")
-    }
-
-    private var filterButton: some View {
-        Button {
-            showFilters.toggle()
-        } label: {
-            Label("Watched PRs", systemImage: hasFilter ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-        }
-        .help("Watched PRs")
-        .popover(isPresented: $showFilters, arrowEdge: .bottom) {
-            FilterPopover().frame(width: 340)
-        }
-    }
-
-    private var hasFilter: Bool {
-        !store.settings.customPRs.isEmpty
     }
 }
 
-/// Repo scoping + individually-watched PRs, tucked into a toolbar popover.
-struct FilterPopover: View {
+/// Individually-watched PRs: add one by URL or ref, or stop watching it.
+struct WatchedPRsForm: View {
     @Environment(PRStore.self) private var store
     @State private var newPR = ""
 
@@ -182,7 +265,7 @@ struct FilterPopover: View {
                         .disabled(GitHubClient.normalizePR(newPR) == nil)
                 }
                 if settings.customPRs.isEmpty {
-                    Text("Watched PRs appear under “Others.”")
+                    Text("Watched PRs appear in the list below.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     ForEach(settings.customPRs, id: \.self) { pr in
@@ -203,9 +286,9 @@ struct FilterPopover: View {
                 }
             }
         }
+        .frame(maxWidth: 480, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        // Re-fetch when the popover closes so filter edits always take effect.
-        .onDisappear { Task { await store.refresh() } }
     }
 
     private func add() {
@@ -228,27 +311,34 @@ struct FolderIcon: View {
     }
 }
 
+/// Feature branches with work and no open PR, then every other local project.
 struct ProjectsView: View {
+    let withoutPR: [LocalProject]
     @Environment(ProjectStore.self) private var projects
-
-    // Honor the repository filter (Settings → Repositories); empty = all.
-    private var shown: [LocalProject] {
-        let filters = projects.settings.repoFilters
-        guard !filters.isEmpty else { return projects.projects }
-        return projects.projects.filter { $0.repo.map(filters.contains) ?? false }
-    }
+    @State private var showOthers = false
 
     var body: some View {
+        let others = projects.visibleProjects.filter { p in !withoutPR.contains { $0.id == p.id } }
         Group {
-            if shown.isEmpty {
+            if projects.visibleProjects.isEmpty {
                 ContentUnavailableView(
                     projects.isScanning ? "Scanning…" : "No projects found",
                     systemImage: "folder",
                     description: Text("Add folders to scan in Settings → Projects → Project folders.")
                 )
             } else {
-                List(shown) { ProjectRow(project: $0) }
-                    .listStyle(.inset)
+                List {
+                    if withoutPR.isEmpty {
+                        Text("Every feature branch with recent work has an open PR.").foregroundStyle(.secondary)
+                    }
+                    ForEach(withoutPR) { ProjectRow(project: $0) }
+                    if !others.isEmpty {
+                        DisclosureGroup("Other local projects (\(others.count))", isExpanded: $showOthers) {
+                            ForEach(others) { ProjectRow(project: $0) }
+                        }
+                    }
+                }
+                .listStyle(.inset)
             }
         }
         .task { await projects.scan() }
@@ -257,6 +347,7 @@ struct ProjectsView: View {
 
 struct ProjectRow: View {
     let project: LocalProject
+    var reason: ReasonLine? = nil
     @Environment(PRStore.self) private var store
     @Environment(AgentStore.self) private var agents
 
@@ -282,6 +373,7 @@ struct ProjectRow: View {
                     if let last = project.lastCommit {
                         Text("· last commit \(last, style: .relative) ago")
                     }
+                    if let reason { Text("·"); reason }
                 }
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -440,6 +532,8 @@ struct ActivityRow: View {
 
 struct PRRow: View {
     let pr: PullRequest
+    var reason: ReasonLine? = nil
+    var tag: String? = nil
     @Environment(ProjectStore.self) private var projects
     @Environment(AgentStore.self) private var agents
     @State private var expanded = false
@@ -449,7 +543,7 @@ struct PRRow: View {
         return pr.author.isEmpty ? base : "\(base) · @\(pr.author)"
     }
 
-    /// Why this PR is here — most-specific reason wins (skip "authored", it's the Mine tab).
+    /// Why this PR is here — most-specific reason wins (skip "authored", my PRs need no badge).
     private var relationBadge: (text: String, color: Color)? {
         if pr.relations.contains(.reviewDirect) { return ("review: you", .blue) }
         if pr.relations.contains(.reviewTeam) { return ("review: team", .purple) }
@@ -515,7 +609,12 @@ struct PRRow: View {
                                   : "\(pr.unresolvedThreads) unresolved conversation(s)")
                     }
                 }
-                Text(verbatim: subtitle).font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    if let tag { Text(tag).fontWeight(.semibold) }
+                    Text(verbatim: subtitle)
+                    if let reason { Text("·"); reason }
+                }
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
             if let session = agents.session(for: pr), session.state != .inactive {

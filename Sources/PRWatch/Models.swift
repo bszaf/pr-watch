@@ -24,7 +24,7 @@ enum Mergeable: String, Codable, Sendable {
     case unknown = "UNKNOWN"
 }
 
-/// Why a PR is in the watched set (a PR can have several). Drives the window tabs.
+/// Why a PR is in the watched set (a PR can have several). Drives its desk and tier.
 enum PRRelation: String, Codable, Sendable {
     case authored        // I opened it
     case reviewDirect    // review requested from me individually

@@ -64,7 +64,7 @@ private struct GeneralSettings: View {
                         Task { await store.refresh() }
                         Task { await projects.scan() }
                     }
-                Text("Fills every tab with synthetic sample data rendered through the real views — a visual reference for reviewers. No network calls or notifications while on.")
+                Text("Fills every view with synthetic sample data rendered through the real views — a visual reference for reviewers. No network calls or notifications while on.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -111,7 +111,7 @@ private struct SourcesSettings: View {
                     .onChange(of: settings.watchReviewRequested) { Task { await store.refresh() } }
                 Toggle("PRs that mention me", isOn: $settings.watchMentions)
                     .onChange(of: settings.watchMentions) { Task { await store.refresh() } }
-                Text("Shown in the window's Mine / Review / Others tabs. Individually-watched PRs live in the main window's filter.")
+                Text("Shown in Needs me, your projects, Solo work and Reviews. Individually-watched PRs live under Reviews → Mentions and watched.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Repositories") {
@@ -243,7 +243,7 @@ private struct ProjectsSettings: View {
         @Bindable var settings = store.settings
         Form {
             Section("Project folders") {
-                Text("Scanned for local git projects, shown in the Projects tab.")
+                Text("Scanned for local git projects, shown under Solo work → Branches without a PR and on matching PRs.")
                     .font(.caption).foregroundStyle(.secondary)
                 ForEach(settings.scanRoots, id: \.self) { root in
                     HStack {
@@ -281,7 +281,7 @@ private struct ProjectsSettings: View {
                     Button("Choose…", action: choosePlanFolder)
                 }
                 .onChange(of: settings.planFolder) { plans.reload() }
-                Text("Every *.plan.json file here is a project in the Plans tab. PR Watch writes <name>.live.json next to it with each planned PR's GitHub state, for the PR map board.")
+                Text("Every *.plan.json file here is a project in the sidebar. PR Watch writes <name>.live.json next to it with each planned PR's GitHub state, for the PR map board.")
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Add my new PRs to their plan", isOn: $settings.planAutoAdd)
                 Text("A PR of mine whose branch names a ticket the plan tracks (e.g. rvr-123) or matches the plan's branchPattern is appended to the plan file.")
@@ -330,7 +330,7 @@ private struct AgentSettings: View {
             Section("Claude Code sessions") {
                 Toggle("Track Claude Code sessions", isOn: $settings.watchAgents)
                     .onChange(of: settings.watchAgents) { Task { await agents.scan() } }
-                Text("Reads session transcripts in ~/.claude/projects (read-only) and shows them in the Agents tab and on matching PRs.")
+                Text("Reads session transcripts in ~/.claude/projects (read-only) and shows them in Agents → Control center and on matching PRs.")
                     .font(.caption).foregroundStyle(.secondary)
                 TextField("Agent command", text: $settings.agentCommand)
                     .textFieldStyle(.roundedBorder)

@@ -91,6 +91,13 @@ final class ProjectStore {
 
     init(settings: AppSettings) { self.settings = settings }
 
+    /// Honors the repository filter (Settings → Repositories); empty = all.
+    var visibleProjects: [LocalProject] {
+        let filters = settings.repoFilters
+        guard !filters.isEmpty else { return projects }
+        return projects.filter { $0.repo.map(filters.contains) ?? false }
+    }
+
     /// Rescan periodically so dirty / no-PR state of agent worktrees stays current.
     func start() {
         guard timer == nil else { return }

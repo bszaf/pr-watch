@@ -34,7 +34,6 @@ struct PRWatchApp: App {
                 .environment(projects)
                 .environment(agents)
                 .environment(plans)
-                // Min width keeps the titlebar segmented tabs from collapsing into overflow.
                 .frame(minWidth: 820, idealWidth: 920, minHeight: 520, idealHeight: 680)
                 .task { store.start() }
                 .task { await projects.scan(); projects.start() }
@@ -43,11 +42,14 @@ struct PRWatchApp: App {
                 .task { hookContext.start() }
         }
         .windowResizability(.contentMinSize)
+        .commands { GoCommands(plans: plans) }
 
         MenuBarExtra {
             MenuBarView()
                 .environment(store)
                 .environment(agents)
+                .environment(plans)
+                .environment(projects)
         } label: {
             Label(menuBarCount, systemImage: agents.sessions.contains { $0.state == .waiting }
                   ? "hand.raised.fill" : "checklist")
@@ -64,7 +66,7 @@ struct PRWatchApp: App {
     }
 
     private var menuBarCount: String {
-        let n = store.pullRequests.count
+        let n = WorkBoard.items(store, plans, projects, agents).filter { $0.tier == .now }.count
         return n == 0 ? "" : "\(n)"
     }
 }
